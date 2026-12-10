@@ -116,6 +116,9 @@ def _tenant_db_exists(slug: str) -> bool:
         return False
 
 app = FastAPI(title="Sapiones Provisioning API")
+
+import billing  # noqa: E402  — tính tiền workspace SaaS (billing.py)
+app.include_router(billing.router)
 app.add_middleware(
     CORSMiddleware, allow_origins=ALLOWED_ORIGINS,
     allow_methods=['GET', 'POST'], allow_headers=['*'])
@@ -405,6 +408,8 @@ def register_verify(body: VerifyIn):
 
     # Email đã xác thực → provision tenant
     env = dict(os.environ)
+    billing_token = billing.new_token()
+    env['TENANT_BILLING_TOKEN'] = billing_token
     if body.password:
         env['TENANT_PASSWORD'] = body.password
     # Subdomain = slug tên công ty (đã chốt ở /start). Trùng (race) → thử hậu tố -2..-6.
@@ -439,6 +444,10 @@ def register_verify(body: VerifyIn):
         return _err(409, 'subdomain_taken',
                     'Tên workspace đã có người dùng, vui lòng chọn tên khác.')
 
+    try:
+        billing.register_tenant(tid, billing_token, r['email'], r['company'])
+    except Exception as e:
+        print("BILLING_REGISTER_FAILED:", tid, repr(e), flush=True)  # không chặn; billing_admin.py enroll sau
     dns_ok = _create_tenant_dns(tid)
     url = 'https://%s.%s' % (tid, BASE_DOMAIN)
     try:

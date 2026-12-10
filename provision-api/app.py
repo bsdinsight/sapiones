@@ -119,6 +119,8 @@ app = FastAPI(title="Sapiones Provisioning API")
 
 import billing  # noqa: E402  — tính tiền workspace SaaS (billing.py)
 app.include_router(billing.router)
+import support  # noqa: E402  — chuyển yêu cầu hỗ trợ thành ticket bsdinsight.com (support.py)
+app.include_router(support.router)
 app.add_middleware(
     CORSMiddleware, allow_origins=ALLOWED_ORIGINS,
     allow_methods=['GET', 'POST'], allow_headers=['*'])

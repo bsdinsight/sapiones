@@ -22,7 +22,8 @@ class HrEmployeeDependent(models.Model):
         ('other', 'Khác'),
     ], string='Quan hệ', required=True, default='child')
     date_birth = fields.Date(string='Ngày sinh')
-    tax_code = fields.Char(string='MST người phụ thuộc')
+    tax_code = fields.Char(string='MST người phụ thuộc',
+        help='10 hoặc 13 chữ số, hoặc 12 chữ số là số định danh cá nhân (CCCD) của người phụ thuộc.')
     date_from = fields.Date(
         string='Giảm trừ từ',
         help='Tháng bắt đầu tính giảm trừ gia cảnh.')
@@ -40,9 +41,11 @@ class HrEmployeeDependent(models.Model):
             if not rec.tax_code:
                 continue
             value = rec.tax_code.replace('-', '').strip()
-            if not re.fullmatch(r'\d{10}(\d{3})?', value):
+            # 10 / 13 số: MST cũ; 12 số: số định danh cá nhân dùng làm MST (TT 86/2024/TT-BTC).
+            if not re.fullmatch(r'\d{10}|\d{12}|\d{13}', value):
                 raise ValidationError(
-                    _('MST người phụ thuộc phải gồm 10 hoặc 13 chữ số.'))
+                    _('MST người phụ thuộc phải gồm 10 hoặc 13 chữ số, '
+                      'hoặc 12 chữ số (số định danh cá nhân / CCCD).'))
 
     @api.constrains('date_from', 'date_to')
     def _check_dates(self):

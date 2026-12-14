@@ -21,7 +21,8 @@ class HrEmployee(models.Model):
     # --- Thuế & Bảo hiểm ---
     vn_tax_code = fields.Char(
         string='MST cá nhân', groups='hr.group_hr_user',
-        help='Mã số thuế thu nhập cá nhân (10 chữ số).')
+        help='Mã số thuế cá nhân: 10 hoặc 13 chữ số, hoặc 12 chữ số là số định danh cá nhân (CCCD) — '
+             'từ 01/07/2025 số định danh dùng thay MST (TT 86/2024/TT-BTC).')
     vn_si_code = fields.Char(
         string='Số sổ BHXH', groups='hr.group_hr_user',
         help='Số sổ bảo hiểm xã hội (10 chữ số).')
@@ -54,7 +55,7 @@ class HrEmployee(models.Model):
 
     # --- Địa chỉ riêng theo chuẩn VN (Phường/Xã) ---
     private_country_id = fields.Many2one(
-        'res.country',
+        'res.country', groups='hr.group_hr_user',
         default=lambda self: self.env.ref('base.vn', raise_if_not_found=False))
     # Địa giới VN hội tụ về model dùng chung bsd_vn_address = frm.vn.ward.
     # YÊU CẦU: frm.vn.ward phải có state_id (-> res.country.state) để domain/onchange dưới chạy.
@@ -160,8 +161,10 @@ class HrEmployee(models.Model):
             if not emp.vn_tax_code:
                 continue
             value = emp.vn_tax_code.replace('-', '').strip()
-            if not re.fullmatch(r'\d{10}(\d{3})?', value):
-                raise ValidationError(_('MST cá nhân phải gồm 10 hoặc 13 chữ số.'))
+            # 10 / 13 số: MST cũ; 12 số: số định danh cá nhân dùng làm MST (TT 86/2024/TT-BTC).
+            if not re.fullmatch(r'\d{10}|\d{12}|\d{13}', value):
+                raise ValidationError(_('MST cá nhân phải gồm 10 hoặc 13 chữ số, '
+                                        'hoặc 12 chữ số (số định danh cá nhân / CCCD).'))
 
     @api.constrains('vn_si_code')
     def _check_vn_si_code(self):

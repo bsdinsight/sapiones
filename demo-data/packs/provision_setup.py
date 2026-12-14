@@ -9,6 +9,7 @@
   TENANT_PHONE     SĐT liên hệ (tuỳ chọn)
   TENANT_PROVINCE  tỉnh/thành (tuỳ chọn)
   TENANT_LICENSE   mã bản quyền Ed25519 (tuỳ chọn — gói trả phí; trống = bản free)
+  TENANT_BILLING_TOKEN  token đồng bộ gói dịch vụ SaaS (provision-api cấp)
 
 Việc: đặt tên công ty (VN/VND) + admin = chủ (login EMAIL) + nạp license (nếu có) +
 neutralize nhẹ (tắt mail server kế thừa từ template).
@@ -23,6 +24,7 @@ PASSWORD = (os.environ.get('TENANT_PASSWORD') or '').strip()
 PHONE = (os.environ.get('TENANT_PHONE') or '').strip()
 PROV = (os.environ.get('TENANT_PROVINCE') or '').strip()
 LICENSE = (os.environ.get('TENANT_LICENSE') or '').strip()
+BILLING_TOKEN = (os.environ.get('TENANT_BILLING_TOKEN') or '').strip()
 
 print("=" * 60)
 print("PROVISION TENANT:", COMPANY, "| email:", EMAIL, "| tỉnh:", PROV or '—')
@@ -72,6 +74,13 @@ if LICENSE and 'sapiones.license' in env:
         print("  (lỗi nạp license, để bản free:", e, ")")
 else:
     print("  ✓ Bản free (chưa có license key)")
+
+# 3b) Gói dịch vụ SaaS: bật chế độ saas + token đồng bộ với máy chủ BSD (register.sapiones.com)
+if BILLING_TOKEN:
+    ICP = env['ir.config_parameter'].sudo()
+    ICP.set_param('sapiones_license.mode', 'saas')
+    ICP.set_param('sapiones_license.tenant_token', BILLING_TOKEN)
+    print("  ✓ Gói dịch vụ SaaS: bật (miễn phí 1 quản trị + 10 nhân viên app)")
 
 # 4) Neutralize nhẹ: tắt mail server outgoing kế thừa từ template
 ms = env['ir.mail_server'].search([])

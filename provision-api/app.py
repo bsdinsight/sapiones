@@ -19,6 +19,7 @@ import secrets
 import smtplib
 import subprocess
 import urllib.request
+import urllib.parse
 import urllib.error
 from email.message import EmailMessage
 
@@ -115,6 +116,11 @@ def _tenant_db_exists(slug: str) -> bool:
         return False
 
 app = FastAPI(title="Sapiones Provisioning API")
+
+import billing  # noqa: E402  — tính tiền workspace SaaS (billing.py)
+app.include_router(billing.router)
+import support  # noqa: E402  — chuyển yêu cầu hỗ trợ thành ticket bsdinsight.com (support.py)
+app.include_router(support.router)
 app.add_middleware(
     CORSMiddleware, allow_origins=ALLOWED_ORIGINS,
     allow_methods=['GET', 'POST'], allow_headers=['*'])
@@ -142,7 +148,7 @@ async def demo_chooser(request: Request, call_next):
     url = 'https://%s%s' % (DEMO_LEGACY_HOST, path)
     if request.url.query:
         url += '?' + request.url.query
-    return RedirectResponse(url, 302)
+    return RedirectResponse(url, 307)   # 307 giữ nguyên POST (app di động đăng nhập qua demo.)
 
 
 _REQ = {}    # request_id -> {email,name,company,province,phone,code,exp,tries}
@@ -170,6 +176,75 @@ def _err(code_http: int, error: str, message: str):
                         content={'ok': False, 'error': error, 'message': message})
 
 
+# ── Gửi email: Microsoft 365 (Graph, app riêng Sapiones) → dự phòng SMTP (Resend) ─────────────
+# Cấu hình M365 trong .env (anh Đại tự tạo App Registration, quyền application Graph Mail.Send,
+# giới hạn đúng 1 hộp thư): MS_TENANT_ID, MS_CLIENT_ID, MS_CLIENT_SECRET, MS_SENDER (vd noreply@sapiones.com).
+# Thiếu cấu hình hoặc Graph lỗi → gửi qua SMTP cũ để khách đăng ký vẫn nhận được mã.
+MS_TENANT_ID = os.environ.get('MS_TENANT_ID', '')
+MS_CLIENT_ID = os.environ.get('MS_CLIENT_ID', '')
+MS_CLIENT_SECRET = os.environ.get('MS_CLIENT_SECRET', '')
+MS_SENDER = os.environ.get('MS_SENDER', '')
+MAIL_REPLY_TO = os.environ.get('MAIL_REPLY_TO', '')
+_MS_TOKEN = {'value': None, 'exp': 0.0}
+
+
+def _ms_token() -> str:
+    if _MS_TOKEN['value'] and time.time() < _MS_TOKEN['exp'] - 60:
+        return _MS_TOKEN['value']
+    data = urllib.parse.urlencode({
+        'client_id': MS_CLIENT_ID, 'client_secret': MS_CLIENT_SECRET,
+        'scope': 'https://graph.microsoft.com/.default', 'grant_type': 'client_credentials',
+    }).encode()
+    req = urllib.request.Request(
+        'https://login.microsoftonline.com/%s/oauth2/v2.0/token' % MS_TENANT_ID, data=data, method='POST')
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        body = json.loads(resp.read().decode())
+    _MS_TOKEN.update(value=body['access_token'], exp=time.time() + int(body.get('expires_in', 3600)))
+    return _MS_TOKEN['value']
+
+
+def _send_graph(msg):
+    reply_to = msg['Reply-To'] or MAIL_REPLY_TO
+    payload = {'message': {
+        'subject': str(msg['Subject']),
+        'body': {'contentType': 'Text', 'content': msg.get_content()},
+        'toRecipients': [{'emailAddress': {'address': a.strip()}} for a in str(msg['To']).split(',') if a.strip()],
+    }, 'saveToSentItems': False}
+    if reply_to:
+        payload['message']['replyTo'] = [{'emailAddress': {'address': reply_to}}]
+    req = urllib.request.Request(
+        'https://graph.microsoft.com/v1.0/users/%s/sendMail' % urllib.parse.quote(MS_SENDER),
+        data=json.dumps(payload).encode(), method='POST',
+        headers={'Authorization': 'Bearer %s' % _ms_token(), 'Content-Type': 'application/json'})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        if resp.status != 202:
+            raise RuntimeError('Graph sendMail HTTP %s' % resp.status)
+
+
+def _send_smtp(msg):
+    if MAIL_REPLY_TO and not msg['Reply-To']:
+        msg['Reply-To'] = MAIL_REPLY_TO
+    ctx = ssl.create_default_context()
+    with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20) as s:
+        s.ehlo()
+        s.starttls(context=ctx)
+        s.login(SMTP_USER, SMTP_PASS)
+        s.send_message(msg)
+
+
+def _deliver(msg):
+    if MS_TENANT_ID and MS_CLIENT_ID and MS_CLIENT_SECRET and MS_SENDER:
+        try:
+            _send_graph(msg)
+            print("MAIL_SENT via=m365 to=%s" % msg['To'], flush=True)
+            return
+        except Exception as e:
+            detail = e.read().decode()[:300] if hasattr(e, 'read') else ''
+            print("MAIL_M365_FAILED (dự phòng SMTP):", repr(e), detail, flush=True)
+    _send_smtp(msg)
+    print("MAIL_SENT via=smtp to=%s" % msg['To'], flush=True)
+
+
 def _send_code(to: str, name: str, code: str):
     msg = EmailMessage()
     msg['Subject'] = 'Sapiones — Mã xác nhận: %s' % code
@@ -181,12 +256,7 @@ def _send_code(to: str, name: str, code: str):
         "Mã hết hạn sau %d phút.\n\n"
         "Nếu bạn không yêu cầu, hãy bỏ qua email này.\n\n— Sapiones"
         % (name or 'bạn', code, CODE_TTL // 60))
-    ctx = ssl.create_default_context()
-    with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20) as s:
-        s.ehlo()
-        s.starttls(context=ctx)
-        s.login(SMTP_USER, SMTP_PASS)
-        s.send_message(msg)
+    _deliver(msg)
 
 
 def _send_welcome(to: str, name: str, company: str, url: str):
@@ -205,12 +275,7 @@ def _send_welcome(to: str, name: str, company: str, url: str):
         "Hãy LƯU email này để không quên địa chỉ workspace của bạn.\n\n"
         "Cần hỗ trợ? Vui lòng liên hệ đội ngũ Sapiones (BSD).\n\n— Sapiones"
         % (name or 'bạn', company or 'bạn', url, to))
-    ctx = ssl.create_default_context()
-    with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20) as s:
-        s.ehlo()
-        s.starttls(context=ctx)
-        s.login(SMTP_USER, SMTP_PASS)
-        s.send_message(msg)
+    _deliver(msg)
 
 
 def _create_tenant_dns(tenant_id: str) -> bool:
@@ -345,6 +410,8 @@ def register_verify(body: VerifyIn):
 
     # Email đã xác thực → provision tenant
     env = dict(os.environ)
+    billing_token = billing.new_token()
+    env['TENANT_BILLING_TOKEN'] = billing_token
     if body.password:
         env['TENANT_PASSWORD'] = body.password
     # Subdomain = slug tên công ty (đã chốt ở /start). Trùng (race) → thử hậu tố -2..-6.
@@ -379,6 +446,10 @@ def register_verify(body: VerifyIn):
         return _err(409, 'subdomain_taken',
                     'Tên workspace đã có người dùng, vui lòng chọn tên khác.')
 
+    try:
+        billing.register_tenant(tid, billing_token, r['email'], r['company'])
+    except Exception as e:
+        print("BILLING_REGISTER_FAILED:", tid, repr(e), flush=True)  # không chặn; billing_admin.py enroll sau
     dns_ok = _create_tenant_dns(tid)
     url = 'https://%s.%s' % (tid, BASE_DOMAIN)
     try:
@@ -403,12 +474,7 @@ def _send_reset_code(to: str, code: str):
         "Mã hết hạn sau %d phút.\n\n"
         "Nếu bạn không yêu cầu, hãy bỏ qua email này.\n\n— Sapiones"
         % (code, CODE_TTL // 60))
-    ctx = ssl.create_default_context()
-    with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20) as s:
-        s.ehlo()
-        s.starttls(context=ctx)
-        s.login(SMTP_USER, SMTP_PASS)
-        s.send_message(msg)
+    _deliver(msg)
 
 
 class ResetStartIn(BaseModel):

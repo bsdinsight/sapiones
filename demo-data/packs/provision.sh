@@ -5,6 +5,7 @@
 #   ./provision.sh 412345 hr@congtyabc.vn "Công ty May ABC" "Chị Lan" "Bình Dương" 0905123456
 # Mật khẩu chủ: truyền qua env TENANT_PASSWORD (tuỳ chọn).
 # License gói trả phí: truyền qua env TENANT_LICENSE (tuỳ chọn; trống = bản free).
+# Token tính tiền SaaS: env TENANT_BILLING_TOKEN (provision-api cấp) → workspace chạy chế độ saas.
 # → tạo DB <tenant_id> (clone sapiones_tpl) + đặt công ty/chủ/license.
 # Exit code 2 = id (DB) đã tồn tại → caller thử id khác.
 set -euo pipefail
@@ -41,6 +42,7 @@ $DC exec -T \
   -e TENANT_DB="$ID" -e TENANT_EMAIL="$EMAIL" -e TENANT_COMPANY="$COMPANY" \
   -e TENANT_NAME="$CONTACT" -e TENANT_PROVINCE="$PROV" -e TENANT_PHONE="$PHONE" \
   -e TENANT_PASSWORD="${TENANT_PASSWORD:-}" -e TENANT_LICENSE="${TENANT_LICENSE:-}" \
+  -e TENANT_BILLING_TOKEN="${TENANT_BILLING_TOKEN:-}" \
   odoo bash -lc 'odoo shell -d "$TENANT_DB" --db_host="$HOST" --db_user="$USER" --db_password="$PASSWORD" --no-http' \
   < demo-data/packs/provision_setup.py
 

@@ -45,3 +45,6 @@ deploy/backup.env
 
 # ===== Tài liệu nội bộ, video, dữ liệu outreach — KHÔNG đưa lên repo công khai =====
 /docs/
+
+# dữ liệu tính tiền SaaS (chỉ nằm trên VPS)
+provision-api/billing.db*

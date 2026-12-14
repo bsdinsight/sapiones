@@ -1,6 +1,6 @@
 {
     'name': 'Vietnam - HR Localization',
-    'version': '19.0.1.2.3',
+    'version': '19.0.1.2.4',
     'category': 'Human Resources/Employees',
     'summary': 'Bản địa hóa hồ sơ nhân sự Việt Nam: CCCD, MST, sổ BHXH, người phụ thuộc',
     'description': """

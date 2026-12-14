@@ -3,8 +3,8 @@ from odoo import api, models
 # Bản dịch tiếng Việt của module hr (Odoo gốc) dịch nhầm hai loại hợp đồng mặc định thành
 # "Địa chỉ thường trú" / "Địa chỉ tạm trú". Tên đúng theo Bộ luật Lao động 2019 Điều 20 khoản 1.
 VN_CONTRACT_TYPE_NAMES = {
-    'hr.contract_type_permanent': 'Không xác định thời hạn',
-    'hr.contract_type_temporary': 'Xác định thời hạn',
+    'hr.contract_type_permanent': ('Không xác định thời hạn', ('Địa chỉ thường trú', 'Permanent')),
+    'hr.contract_type_temporary': ('Xác định thời hạn', ('Địa chỉ tạm trú', 'Temporary')),
 }
 
 
@@ -15,9 +15,10 @@ class HrContractType(models.Model):
     def _l10n_vn_fix_contract_type_names(self):
         if not self.env['res.lang']._lang_get('vi_VN'):
             return
-        for xmlid, name in VN_CONTRACT_TYPE_NAMES.items():
+        for xmlid, (name, wrong) in VN_CONTRACT_TYPE_NAMES.items():
             rec = self.env.ref(xmlid, raise_if_not_found=False)
-            if rec:
+            # Chỉ sửa khi tên vẫn là bản dịch sai hoặc còn tiếng Anh: không ghi đè tên khách tự đặt.
+            if rec and (rec.with_context(lang='vi_VN').name or '').strip() in wrong:
                 rec.update_field_translations('name', {'vi_VN': name})
 
 

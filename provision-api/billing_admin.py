@@ -11,6 +11,13 @@
   python3 billing_admin.py void <mã bản kê>             # huỷ bản kê lập nhầm
   python3 billing_admin.py show <mã bản kê>             # xem dòng + đường dẫn gửi khách
   python3 billing_admin.py enroll <ws>                  # cấp token cho workspace tạo trước khi có tính tiền
+  python3 billing_admin.py price list                   # đơn giá đang có (theo ngày hiệu lực)
+  python3 billing_admin.py price set <khoá> <đ> [từ YYYY-MM-DD]   # khoá: admin | mobile | ai | project
+  python3 billing_admin.py project <ws> on|off          # gói Dự án (mua thêm)
+  python3 billing_admin.py api <ws> <mỗi khoá> <cả ws>  # giới hạn API lượt/phút; '-' = mặc định, 0 = tắt
+  python3 billing_admin.py mst <ws> <mã số thuế>        # ghi MST → quỹ AI theo công ty (gộp quỹ cũ)
+  python3 billing_admin.py connects [email|mst|khoá]   # các bản cài đã Kết nối Sapiones
+  python3 billing_admin.py revoke <id kết nối>          # thu hồi connect_token (vd máy bị lộ token)
 
 Workspace tự đồng bộ 6 giờ/lần; muốn thấy ngay thì vào Cài đặt › Gói dịch vụ Sapiones › Đồng bộ ngay.
 """
@@ -88,10 +95,55 @@ def main():
         elif c == 'void' and len(args) == 1:
             print('Đã huỷ %s.' % args[0] if billing.void_statement(con, args[0])
                   else 'Không huỷ được (không có / đã trả / đã huỷ).')
+        elif c == 'connects' and len(args) <= 1:
+            import connect
+            con.executescript(connect.SCHEMA)
+            q = (args[0] if args else '').lower()
+            for r in con.execute('SELECT * FROM connects WHERE ? = \'\' OR company_key LIKE ? OR email LIKE ? '
+                                 'ORDER BY id', (q, '%' + q + '%', '%' + q + '%')):
+                print('%4d  %-24s %-28s %-24s %s%s' % (r['id'], r['company_key'], r['email'], r['company'] or '',
+                                                     r['created_at'][:10], '  [THU HỒI]' if r['revoked'] else ''))
+        elif c == 'revoke' and len(args) == 1:
+            import connect
+            con.executescript(connect.SCHEMA)
+            n = con.execute('UPDATE connects SET revoked=1 WHERE id=? AND revoked=0', (int(args[0]),)).rowcount
+            print('Đã thu hồi kết nối %s.' % args[0] if n else 'Không đổi (không có / đã thu hồi).')
         elif c == 'show' and len(args) == 1:
             show(con, args[0])
         elif c == 'enroll' and len(args) == 1:
             enroll(con, args[0])
+        elif c == 'price' and args[:1] == ['list']:
+            for r in con.execute('SELECT * FROM prices ORDER BY key, valid_from'):
+                print('%-8s %15s  từ %s' % (r['key'], billing.vnd(r['value']), r['valid_from']))
+        elif c == 'price' and args[:1] == ['set'] and len(args) in (3, 4):
+            frm = args[3] if len(args) == 4 else billing.today().isoformat()
+            dt.date.fromisoformat(frm)
+            con.execute('INSERT OR REPLACE INTO prices(key, value, valid_from) VALUES (?,?,?)',
+                        (args[1], int(args[2]), frm))
+            print('Giá %s = %s từ %s (bản kê đã lập không đổi).' % (args[1], billing.vnd(int(args[2])), frm))
+        elif c == 'project' and len(args) == 2 and args[1] in ('on', 'off'):
+            n = con.execute('UPDATE tenants SET project_enabled=? WHERE tenant=?',
+                            (int(args[1] == 'on'), args[0])).rowcount
+            print(('Gói Dự án %s: %s. Workspace nhận ở lần đồng bộ tới.' % (args[0], args[1])) if n
+                  else 'Không có workspace %s.' % args[0])
+        elif c == 'api' and len(args) == 3:
+            v = [None if a == '-' else int(a) for a in args[1:]]
+            n = con.execute('UPDATE tenants SET api_rate_per_key=?, api_rate_per_workspace=? WHERE tenant=?',
+                            (v[0], v[1], args[0])).rowcount
+            print('Đã đặt giới hạn API %s.' % args[0] if n else 'Không có workspace %s.' % args[0])
+        elif c == 'mst' and len(args) == 2:
+            m = billing.norm_mst(args[1])
+            if not m:
+                sys.exit('MST không hợp lệ (cần ít nhất 10 chữ số).')
+            old = billing._tenant_key(con, args[0])
+            new = billing.company_key('', m)
+            con.execute('UPDATE tenants SET mst=?, company_key=? WHERE tenant=?', (m, new, args[0]))
+            # Gộp quỹ AI đã dùng theo email sang MST (lấy số lớn hơn, không cấp thêm lượt).
+            used = con.execute('SELECT free_used FROM ai_quota WHERE company_key=?', (old,)).fetchone()
+            if used:
+                con.execute('INSERT INTO ai_quota(company_key, free_used) VALUES (?,?) ON CONFLICT(company_key) '
+                            'DO UPDATE SET free_used=MAX(free_used, excluded.free_used)', (new, used[0]))
+            print('Đã ghi MST %s cho %s.' % (m, args[0]))
         else:
             sys.exit(__doc__)
 

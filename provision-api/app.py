@@ -121,6 +121,8 @@ import billing  # noqa: E402  — tính tiền workspace SaaS (billing.py)
 app.include_router(billing.router)
 import support  # noqa: E402  — chuyển yêu cầu hỗ trợ thành ticket bsdinsight.com (support.py)
 app.include_router(support.router)
+import connect  # noqa: E402  — Kết nối Sapiones: một connect_token cho đăng tin + AI (connect.py)
+app.include_router(connect.router)
 app.add_middleware(
     CORSMiddleware, allow_origins=ALLOWED_ORIGINS,
     allow_methods=['GET', 'POST'], allow_headers=['*'])
@@ -259,6 +261,24 @@ def _send_code(to: str, name: str, code: str):
     _deliver(msg)
 
 
+def _send_connect_code(to: str, name: str, code: str):
+    msg = EmailMessage()
+    msg['Subject'] = 'Sapiones — Mã kết nối: %s' % code
+    msg['From'] = MAIL_FROM
+    msg['To'] = to
+    msg.set_content(
+        "Xin chào %s,\n\n"
+        "Mã xác nhận để kết nối phần mềm Sapiones của công ty bạn với máy chủ Sapiones "
+        "(AI phỏng vấn và đăng tin tuyển dụng) là: %s\n"
+        "Mã hết hạn sau %d phút.\n\n"
+        "Nếu bạn không yêu cầu, hãy bỏ qua email này.\n\n— Sapiones"
+        % (name or 'bạn', code, CODE_TTL // 60))
+    _deliver(msg)
+
+
+connect.send_code = _send_connect_code
+
+
 def _send_welcome(to: str, name: str, company: str, url: str):
     """Email chào mừng sau khi tạo tenant — để khách KHÔNG mất địa chỉ workspace."""
     msg = EmailMessage()
@@ -323,6 +343,7 @@ class StartIn(BaseModel):
     province: str = ''
     phone: str = ''
     subdomain: str = ''  # slug workspace user chọn/sửa; trống → suy từ company
+    mst: str = ''        # mã số thuế, không bắt buộc: xuất hoá đơn + giữ quyền lợi dùng thử (quỹ AI theo công ty)
 
 
 class VerifyIn(BaseModel):
@@ -383,6 +404,7 @@ def register_start(body: StartIn, request: Request):
     _REQ[rid] = {'email': email, 'name': (body.name or '').strip(), 'company': company,
                  'province': (body.province or '').strip(),
                  'phone': (body.phone or '').strip(), 'subdomain': slug, 'code': code,
+                 'mst': billing.norm_mst(body.mst),
                  'exp': time.time() + CODE_TTL, 'tries': 0}
     try:
         _send_code(email, body.name, code)
@@ -447,7 +469,7 @@ def register_verify(body: VerifyIn):
                     'Tên workspace đã có người dùng, vui lòng chọn tên khác.')
 
     try:
-        billing.register_tenant(tid, billing_token, r['email'], r['company'])
+        billing.register_tenant(tid, billing_token, r['email'], r['company'], r.get('mst', ''))
     except Exception as e:
         print("BILLING_REGISTER_FAILED:", tid, repr(e), flush=True)  # không chặn; billing_admin.py enroll sau
     dns_ok = _create_tenant_dns(tid)

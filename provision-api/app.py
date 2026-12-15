@@ -121,6 +121,8 @@ import billing  # noqa: E402  — tính tiền workspace SaaS (billing.py)
 app.include_router(billing.router)
 import support  # noqa: E402  — chuyển yêu cầu hỗ trợ thành ticket bsdinsight.com (support.py)
 app.include_router(support.router)
+import chat_relay  # noqa: E402  — bộ chuyển tiếp bot chat (chat_relay.py)
+app.include_router(chat_relay.router)
 app.add_middleware(
     CORSMiddleware, allow_origins=ALLOWED_ORIGINS,
     allow_methods=['GET', 'POST'], allow_headers=['*'])

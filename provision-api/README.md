@@ -42,3 +42,15 @@ curl -s -X POST https://register.sapiones.com/v1/register/start \
   -H 'Content-Type: application/json' \
   -d '{"email":"ban@congty.vn","name":"Chị Lan","company":"Công ty May ABC"}'
 ```
+
+## Bộ chuyển tiếp bot chat (`chat_relay.py`)
+Một ứng dụng Slack / Teams / Google Chat chung cho mọi workspace. Nền tảng gọi `auth.sapiones.com/integration/...`;
+bộ chuyển tiếp kiểm chữ ký rồi chuyển nguyên byte về Odoo của tenant (Host `<tenant>.sapiones.com`). Tenant gửi tin
+qua `POST /v1/chat/send` bằng khoá riêng (HMAC + timestamp). Đặc tả: `docs/tai_lieu_du_an/tich_hop_proxy_bot_dac_ta.md`.
+
+Biến `.env` (không commit): `SLACK_SIGNING_SECRET`, `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `TEAMS_APP_ID`,
+`TEAMS_APP_SECRET`, `GCHAT_PROJECT_NUMBER`, `GCHAT_SA_JSON` (đường dẫn tệp khoá), `RELAY_SECRET` (≥ 32 byte ngẫu nhiên),
+`RELAY_ODOO_URL` (trống → tự dò IP container `sapiones-odoo`), `RELAY_PUBLIC_BASE` (mặc định `https://auth.<BASE_DOMAIN>`).
+
+Cloudflare tunnel: thêm ingress `auth.sapiones.com → http://<BIND_HOST>:8088` (trước wildcard), không bật chặn bot
+cho đường `/integration/*` (Slack / Microsoft / Google gọi vào). `pip install -r requirements.txt` để có PyJWT.

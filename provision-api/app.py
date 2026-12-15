@@ -123,6 +123,8 @@ import support  # noqa: E402  — chuyển yêu cầu hỗ trợ thành ticket b
 app.include_router(support.router)
 import connect  # noqa: E402  — Kết nối Sapiones: một connect_token cho đăng tin + AI (connect.py)
 app.include_router(connect.router)
+import ai  # noqa: E402  — AI qua máy chủ Sapiones + credit trả trước (ai.py)
+app.include_router(ai.router)
 app.add_middleware(
     CORSMiddleware, allow_origins=ALLOWED_ORIGINS,
     allow_methods=['GET', 'POST'], allow_headers=['*'])

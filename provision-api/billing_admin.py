@@ -16,6 +16,8 @@
   python3 billing_admin.py project <ws> on|off          # gói Dự án (mua thêm)
   python3 billing_admin.py api <ws> <mỗi khoá> <cả ws>  # giới hạn API lượt/phút; '-' = mặc định, 0 = tắt
   python3 billing_admin.py mst <ws> <mã số thuế>        # ghi MST → quỹ AI theo công ty (gộp quỹ cũ)
+  python3 billing_admin.py credit <ws|email|mst|khoá> [số tiền đ] [ghi chú]   # xem / nạp tay credit AI
+      (mua qua đường dẫn buy_url thì `paid <mã bản kê>` tự cộng credit)
   python3 billing_admin.py connects [email|mst|khoá]   # các bản cài đã Kết nối Sapiones
   python3 billing_admin.py revoke <id kết nối>          # thu hồi connect_token (vd máy bị lộ token)
 
@@ -92,6 +94,11 @@ def main():
             n = con.execute('UPDATE statements SET paid_at=? WHERE ref=? AND paid_at IS NULL AND void=0',
                             (dt.datetime.now().isoformat(), args[0])).rowcount
             print('Đã ghi nhận thanh toán %s.' % args[0] if n else 'Không đổi (không có / đã trả / đã huỷ).')
+            if n:
+                import ai
+                if ai.mark_paid(ai.ensure(con), args[0]):
+                    st = con.execute('SELECT tenant FROM statements WHERE ref=?', (args[0],)).fetchone()
+                    print('Đã cộng credit AI cho %s: còn %s.' % (st[0], billing.vnd(ai.balance(con, st[0]))))
         elif c == 'void' and len(args) == 1:
             print('Đã huỷ %s.' % args[0] if billing.void_statement(con, args[0])
                   else 'Không huỷ được (không có / đã trả / đã huỷ).')
@@ -143,7 +150,28 @@ def main():
             if used:
                 con.execute('INSERT INTO ai_quota(company_key, free_used) VALUES (?,?) ON CONFLICT(company_key) '
                             'DO UPDATE SET free_used=MAX(free_used, excluded.free_used)', (new, used[0]))
+            # credit AI và ứng viên đã tính theo khoá cũ đi theo sang MST
+            import ai
+            ai.ensure(con)
+            if old != new:
+                con.execute('UPDATE ai_ledger SET company_key=? WHERE company_key=?', (new, old))
+                con.execute('UPDATE OR IGNORE ai_cands SET company_key=? WHERE company_key=?', (new, old))
             print('Đã ghi MST %s cho %s.' % (m, args[0]))
+        elif c == 'credit' and len(args) >= 1:
+            import ai
+            ai.ensure(con)
+            key = args[0]
+            if ':' not in key:   # tên workspace / email / MST → company_key
+                t = con.execute('SELECT company_key FROM tenants WHERE tenant=?', (key,)).fetchone()
+                key = t[0] if t else billing.company_key(key if '@' in key else '', '' if '@' in key else key)
+            if len(args) >= 2:
+                ai.topup(con, key, int(args[1]), note=' '.join(args[2:]) or 'nạp tay')
+            q = ai.quota(con, key)
+            print('%s: credit %s · còn %d/%d ứng viên miễn phí' % (key, billing.vnd(q['credit_balance']),
+                                                                 q['free_left'], q['free_total']))
+            for r in con.execute('SELECT * FROM ai_ledger WHERE company_key=? ORDER BY id DESC LIMIT 10', (key,)):
+                print('   %s  %12s  %-7s %s' % (r['at'][:16], billing.vnd(r['amount']), r['kind'],
+                                               r['ref'] or r['note'] or (r['candidate'] or '')[:12]))
         else:
             sys.exit(__doc__)
 

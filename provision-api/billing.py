@@ -7,14 +7,15 @@ cách tính đợt 2 chốt 15/12/2026, trang 1606 "Tính giá").
   (workspace gửi tổng + phần tách: có lương / chỉ dùng).
 - Dự án là gói mua thêm: cờ project_enabled; tính thêm theo người dùng Dự án trong tháng.
 - AI: 10 ứng viên miễn phí MỘT LẦN cho mỗi CÔNG TY (company_key = MST, chưa có thì email quản trị),
-  xoá workspace đăng ký lại cùng công ty dùng chung quỹ. Tính khi ứng viên bắt đầu phỏng vấn.
+  xoá workspace đăng ký lại cùng công ty dùng chung quỹ. Sau đó trừ CREDIT trả trước (ai.py), KHÔNG
+  vào bản kê tháng — mọi kênh tính như nhau (BA chốt 15/12/2026).
 - Đơn giá trong bảng prices (có ngày hiệu lực), đổi bằng billing_admin.py price, không sửa code.
 
 - Giá niêm yết theo tháng (VND, tỷ giá cố định 26.500 đ/USD):
   795.000 đ/người quản trị, 79.500 đ/nhân viên dùng app, 53.000 đ/ứng viên dùng AI.
 - Miễn phí: 1 người quản trị + 10 nhân viên app + 10 ứng viên AI (một lần).
 - Thu theo kỳ trả trước: kỳ đầu 6 tháng (tính đủ), các kỳ sau 12 tháng (trả 10).
-- Dùng vượt + AI cộng vào bản kê kỳ sau; cộng dồn quá 2.000.000 đ thì lập bản kê bổ sung.
+- Dùng vượt cộng vào bản kê kỳ sau; cộng dồn quá 2.000.000 đ thì lập bản kê bổ sung.
 - Bản kê quá hạn 14 ngày → khoá mềm (workspace vẫn xem/xuất dữ liệu được).
 - Không chịu thuế GTGT.
 
@@ -38,7 +39,8 @@ DB_PATH = os.environ.get('BILLING_DB', os.path.join(os.path.dirname(__file__), '
 PUBLIC_BASE = os.environ.get('BILLING_PUBLIC_BASE', 'https://register.sapiones.com')
 
 # Giá khởi tạo bảng prices (lần đầu chạy). Sau đó đổi giá bằng billing_admin.py price set.
-DEFAULT_PRICES = {'admin': 795000, 'mobile': 79500, 'ai': 53000}   # 'project': chưa có giá (chờ anh Đại)
+DEFAULT_PRICES = {'admin': 795000, 'mobile': 79500, 'ai': 53000,      # 'project': chưa có giá (chờ anh Đại)
+                  'credit_pack_1': 500000, 'credit_pack_2': 1000000}   # gói credit AI (anh chốt 15/12)
 FREE_ADMIN = int(os.environ.get('FREE_ADMIN', '1'))
 FREE_MOBILE = int(os.environ.get('FREE_MOBILE', '10'))
 FREE_AI = int(os.environ.get('FREE_AI', '10'))
@@ -96,10 +98,10 @@ def _migrate(con):
         for name, decl in cols:
             if name not in have:
                 con.execute('ALTER TABLE %s ADD COLUMN %s %s' % (table, name, decl))
-    if not con.execute('SELECT 1 FROM prices LIMIT 1').fetchone():
-        con.executemany('INSERT INTO prices(key, value, valid_from) VALUES (?,?,?)',
-                        [(k, int(os.environ.get('PRICE_' + k.upper(), v)), '2000-01-01')
-                         for k, v in DEFAULT_PRICES.items()])
+    for k, v in DEFAULT_PRICES.items():     # khoá giá chưa có thì thêm; đã có thì giữ giá BSD đặt
+        if not con.execute('SELECT 1 FROM prices WHERE key=?', (k,)).fetchone():
+            con.execute('INSERT INTO prices(key, value, valid_from) VALUES (?,?,?)',
+                        (k, int(os.environ.get('PRICE_' + k.upper(), v)), '2000-01-01'))
     # company_key cho tenant cũ; lượt AI cũ: 10 ứng viên đầu của workspace là miễn phí (cách tính cũ).
     for t in con.execute('SELECT tenant, email, mst FROM tenants WHERE company_key IS NULL').fetchall():
         con.execute('UPDATE tenants SET company_key=? WHERE tenant=?',
@@ -351,7 +353,8 @@ def state_for(con, tenant):
         for k in ('api_rate_per_key', 'api_rate_per_workspace'):
             if t[k] is not None:          # NULL = mặc định phía Odoo; 0 = tắt giới hạn
                 res[k] = t[k]
-    res.update(ai_quota(con, tenant))
+    import ai   # AI: quỹ miễn phí + credit theo công ty
+    res.update({'ai_' + k: v for k, v in ai.quota(ai.ensure(con), _tenant_key(con, tenant)).items()})
     if open_st:
         res.update({'due_ref': open_st['ref'], 'due_amount': open_st['amount'], 'due_date': open_st['due'],
                     'due_url': '%s/v1/billing/statement/%s?k=%s' % (PUBLIC_BASE, open_st['ref'], open_st['view_key'])})
@@ -404,72 +407,14 @@ async def billing_sync(request: Request):
         return state_for(con, tenant)
 
 
-# ── AI: quỹ 10 ứng viên miễn phí theo công ty (anh Đại chốt 15/12/2026) ─────────────────
-def ai_quota(con, tenant):
-    key = _tenant_key(con, tenant)
-    row = con.execute('SELECT free_used FROM ai_quota WHERE company_key=?', (key,)).fetchone()
-    used = row['free_used'] if row else 0
-    return {'ai_free_total': FREE_AI, 'ai_free_left': max(0, FREE_AI - used), 'ai_price': price(con, 'ai')}
-
-
-def ai_use(con, tenant, candidate, confirm=False):
-    """Ghi một ứng viên bắt đầu phỏng vấn AI (trả lời câu đầu). Một lần cho mỗi ứng viên dù chuyển
-    web ↔ app hay hẹn lại; đã ghi thì không hoàn lại kể cả khi xoá ứng viên.
-    Hết lượt miễn phí: chưa ghi, trả needs_confirm để màn hình báo phí trước; gọi lại với confirm=True."""
-    old = con.execute('SELECT free FROM ai_usage WHERE tenant=? AND candidate=?', (tenant, candidate)).fetchone()
-    if old:
-        return dict(ai_quota(con, tenant), ok=True, recorded=True, already=True, charged=not old['free'])
-    q = ai_quota(con, tenant)
-    free = q['ai_free_left'] > 0
-    if not free and not confirm:
-        has_paid = bool(con.execute('SELECT 1 FROM periods WHERE tenant=?', (tenant,)).fetchone())
-        return dict(q, ok=True, recorded=False, needs_confirm=True, has_paid_plan=has_paid)
-    con.execute('INSERT INTO ai_usage(tenant, candidate, used_at, free) VALUES (?,?,?,?)',
-                (tenant, candidate, dt.datetime.now().isoformat(), int(free)))
-    if free:
-        con.execute('INSERT INTO ai_quota(company_key, free_used) VALUES (?,1) ON CONFLICT(company_key) '
-                    'DO UPDATE SET free_used=free_used+1', (_tenant_key(con, tenant),))
-    return dict(ai_quota(con, tenant), ok=True, recorded=True, already=False, charged=not free)
-
-
-async def _ai_body(request):
-    try:
-        body = await request.json()
-    except Exception:
-        return None, None, JSONResponse({'ok': False, 'error': 'bad_json'}, status_code=400)
-    return body, str(body.get('tenant') or ''), None
-
-
-@router.post('/v1/ai/quota')
-async def ai_quota_view(request: Request):
-    body, tenant, bad = await _ai_body(request)
-    if bad:
-        return bad
-    with _lock, db() as con:
-        if not _auth(con, tenant, str(body.get('token') or '')):
-            return JSONResponse({'ok': False, 'error': 'unauthorized'}, status_code=403)
-        return dict(ai_quota(con, tenant), ok=True)
-
-
-@router.post('/v1/ai/use')
-async def ai_use_view(request: Request):
-    body, tenant, bad = await _ai_body(request)
-    if bad:
-        return bad
-    cand = str(body.get('candidate_ref') or '').strip()[:128]
-    if not cand:
-        return JSONResponse({'ok': False, 'error': 'candidate_required'}, status_code=400)
-    with _lock, db() as con:
-        if not _auth(con, tenant, str(body.get('token') or '')):
-            return JSONResponse({'ok': False, 'error': 'unauthorized'}, status_code=403)
-        return ai_use(con, tenant, cand, bool(body.get('confirm')))
-
-
 @router.get('/v1/billing/statement/{ref}', response_class=HTMLResponse)
 def billing_statement(ref: str, k: str = ''):
     with db() as con:
-        st = con.execute('SELECT s.*, t.company, t.email FROM statements s JOIN tenants t USING (tenant) '
+        st = con.execute('SELECT s.*, t.company, t.email FROM statements s LEFT JOIN tenants t USING (tenant) '
                          'WHERE ref=?', (ref,)).fetchone()
+        if st and st['kind'] == 'credit':
+            import ai
+            credit_company = ai._company_of(ai.ensure(con), st['tenant'])
     if not st or not k or not secrets.compare_digest(st['view_key'], k):
         return HTMLResponse('<h3>Không tìm thấy bản kê.</h3>', status_code=404)
     rows = ''.join('<tr><td>%s</td><td class="r">%s</td></tr>' % (escape(l['text']), vnd(l['amount']))
@@ -495,14 +440,18 @@ table{width:100%%;border-collapse:collapse}td{padding:8px;border-bottom:1px soli
 tfoot td{font-weight:700;border-top:2px solid #111}.muted{color:#6b7280;font-size:14px}.paid{color:#047857;font-weight:600}
 </style></head><body>
 <h2>Bản kê dịch vụ Sapiones %(ref)s</h2>
-<p>%(company)s · workspace <b>%(tenant)s.sapiones.com</b><br>
+<p>%(company)s%(where)s<br>
 Ngày lập %(issued)s · Hạn thanh toán %(due)s</p>
 <table><tbody>%(rows)s</tbody><tfoot><tr><td>Tổng cộng</td><td class="r">%(total)s</td></tr></tfoot></table>
-<p class="muted">Dịch vụ phần mềm Sapiones, không chịu thuế GTGT. Quá hạn %(lock)d ngày chưa thanh toán,
-workspace bị khoá mềm (vẫn xem và xuất được dữ liệu).</p>
+<p class="muted">Dịch vụ phần mềm Sapiones, không chịu thuế GTGT. %(note)s</p>
 %(pay)s
 <p class="muted">BSD · info@bsdinsight.com · sapiones.com</p></body></html>""" % {
-        'ref': escape(st['ref']), 'company': escape(st['company'] or ''), 'tenant': escape(st['tenant']),
+        'ref': escape(st['ref']),
+        'company': escape(credit_company if st['kind'] == 'credit' else (st['company'] or '')),
+        'where': '' if st['kind'] == 'credit' else ' · workspace <b>%s.sapiones.com</b>' % escape(st['tenant']),
+        'note': ('Credit được cộng ngay khi BSD nhận tiền và không hết hạn.' if st['kind'] == 'credit' else
+                 'Quá hạn %d ngày chưa thanh toán, workspace bị khoá mềm (vẫn xem và xuất được dữ liệu).'
+                 % LOCK_AFTER_DAYS),
         'issued': d(st['issued']), 'due': d(st['due']), 'rows': rows, 'total': vnd(st['amount']),
-        'lock': LOCK_AFTER_DAYS, 'pay': pay}
+        'pay': pay}
     return HTMLResponse(html)

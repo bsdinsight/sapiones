@@ -65,10 +65,19 @@ def mask_email(email):
     return '%s***@%s' % (local[:1], dom)
 
 
-def db():
-    con = billing.db()
-    con.executescript(SCHEMA)
+_ready = False
+
+
+def ensure(con):
+    global _ready
+    if not _ready:
+        con.executescript(SCHEMA)
+        _ready = True
     return con
+
+
+def db():
+    return ensure(billing.db())
 
 
 def find_token(con, token):

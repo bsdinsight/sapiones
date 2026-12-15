@@ -1,20 +1,19 @@
 {
-    'name': 'Vietnam - Administrative Divisions (2025)',
-    'version': '19.0.1.1.0',
+    'name': 'Sapiones - Địa giới hành chính Việt Nam 2025',
+    'version': '19.0.1.2.0',
     'category': 'Localization',
-    'summary': 'Tỉnh/Thành phố → Phường/Xã Việt Nam (cải cách 2025: 34 tỉnh, 2 cấp, bỏ huyện)',
+    'summary': 'Địa chỉ Việt Nam 2 cấp Tỉnh/TP → Phường/Xã (cải cách 2025) trên đối tác | '
+               'Vietnam 2-level addresses (2025 reform) on contacts',
     'description': """
-Đơn vị hành chính Việt Nam 2025 (Sapiones Community)
-====================================================
+Sapiones - Địa giới hành chính Việt Nam 2025
+============================================
 
-Phản ánh cải cách hành chính 2025: **34 tỉnh/thành**, **bỏ cấp huyện/quận** —
-chỉ còn 2 cấp **Tỉnh/Thành phố → Phường/Xã**.
+Bố cục địa chỉ Việt Nam theo cải cách hành chính 2025 (34 tỉnh/thành, bỏ cấp huyện):
+Quốc gia (mặc định Việt Nam) → Tỉnh/Thành phố → Phường/Xã → Số nhà, đường.
 
-* Tỉnh/TP: dùng luôn ``res.country.state`` (Odoo 19 base đã có sẵn 34 tỉnh).
-* Phường/Xã: model ``sapiones.vn.ward`` (3321 đơn vị), tự nạp khi cài (post_init).
-* ``res.partner`` bổ sung trường Phường/Xã (lọc theo Tỉnh).
-
-Dữ liệu khớp xã → tỉnh theo tên đã chuẩn hoá (NFC + bỏ tiền tố). Idempotent.
+* Tỉnh/Thành phố: ``res.country.state`` có sẵn trong Odoo 19.
+* Phường/Xã: danh mục dùng chung ``frm.vn.ward`` (3321 đơn vị) của module ``bsd_vn_address``.
+* Đối tác mặc định quốc gia Việt Nam; Phường/Xã lọc theo Tỉnh đã chọn.
 
 Phát triển bởi BSD — https://bsdinsight.com
 """,
@@ -23,11 +22,8 @@ Phát triển bởi BSD — https://bsdinsight.com
     'license': 'LGPL-3',
     'depends': ['base', 'bsd_vn_address'],
     'data': [
-        'security/ir.model.access.csv',
-        'views/vn_ward_views.xml',
         'views/res_partner_views.xml',
     ],
-    'post_init_hook': 'post_init_hook',
     'installable': True,
     'application': False,
 }

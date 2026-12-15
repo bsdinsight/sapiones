@@ -1,11 +1,12 @@
 {
-    'name': 'Vietnam - HR Localization',
-    'version': '19.0.1.2.4',
+    'name': 'Sapiones - Hồ sơ nhân sự Việt Nam',
+    'version': '19.0.1.2.5',
     'category': 'Human Resources/Employees',
-    'summary': 'Bản địa hóa hồ sơ nhân sự Việt Nam: CCCD, MST, sổ BHXH, người phụ thuộc',
+    'summary': 'Hồ sơ nhân sự Việt Nam: CCCD, MST, sổ BHXH, người phụ thuộc, địa chỉ 2 cấp | '
+               'Vietnam HR localization: ID card, PIT code, social insurance, dependants',
     'description': """
-Bản địa hóa nhân sự Việt Nam (Sapiones Community)
-=================================================
+Sapiones - Hồ sơ nhân sự Việt Nam
+=================================
 
 Bổ sung các thông tin nhân sự đặc thù Việt Nam vào hồ sơ nhân viên:
 

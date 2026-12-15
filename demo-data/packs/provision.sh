@@ -17,6 +17,15 @@ CONTACT="${4:-}"
 PROV="${5:-}"
 PHONE="${6:-}"
 
+# Luôn chạy ở thư mục repo chứa script này (docker compose đọc .env cạnh docker-compose.vps.yml).
+# Chạy nhầm từ bản sao repo khác (vd /root/agrione-hr/sapiones, không có .env) → báo rõ, không chạy dở.
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$REPO"
+if [ -z "${POSTGRES_PASSWORD:-}" ] && ! grep -qs '^POSTGRES_PASSWORD=.' "$REPO/.env"; then
+  echo "✗ Thiếu POSTGRES_PASSWORD trong $REPO/.env — đang chạy sai bản repo? Trên VPS dùng /root/sapiones." >&2
+  exit 3
+fi
+
 TPL="sapiones_tpl"
 DC="docker compose -f docker-compose.vps.yml"
 PGUSER='${POSTGRES_USER:-odoo}'   # giải trong container

@@ -18,6 +18,7 @@
   python3 billing_admin.py mst <ws> <mã số thuế>        # ghi MST → quỹ AI theo công ty (gộp quỹ cũ)
   python3 billing_admin.py credit <ws|email|mst|khoá> [số tiền đ] [ghi chú]   # xem / nạp tay credit AI
       (mua qua đường dẫn buy_url thì `paid <mã bản kê>` tự cộng credit)
+  python3 billing_admin.py dns <tenant>                 # tạo bản ghi <tenant>.sapiones.com (tenant tạo tay)
   python3 billing_admin.py connects [email|mst|khoá]   # các bản cài đã Kết nối Sapiones
   python3 billing_admin.py revoke <id kết nối>          # thu hồi connect_token (vd máy bị lộ token)
 
@@ -77,6 +78,20 @@ def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     c, args = sys.argv[1], sys.argv[2:]
+    if c == 'dns' and len(args) == 1:
+        # Tenant tạo tay bằng provision.sh không có DNS (provision-api tạo sau khi script chạy xong).
+        # Đọc .env cạnh script (CF_API_TOKEN/CF_ZONE_ID/CF_TUNNEL_CNAME) như dịch vụ systemd.
+        env_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env')
+        if os.path.exists(env_file):
+            for line in open(env_file, encoding='utf-8'):
+                k, sep, v = line.strip().partition('=')
+                if sep and k and not k.startswith('#'):
+                    os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+        import app
+        if not app._TENANT_ID_RE.match(args[0]):
+            sys.exit('Tên tenant không hợp lệ: %s' % args[0])
+        ok = app._create_tenant_dns(args[0])
+        sys.exit(0 if ok else 'Không tạo được DNS cho %s (xem dòng DNS_* ở trên).' % args[0])
     with billing._lock, billing.db() as con:
         if c == 'list':
             cmd_list(con)

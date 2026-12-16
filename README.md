@@ -31,7 +31,7 @@ Sapiones theo mô hình **open-core**:
 | Module | Mô tả |
 |---|---|
 | [`l10n_vn_hr`](l10n_vn_hr) | Bản địa hóa hồ sơ nhân sự VN: CCCD/CMND, MST cá nhân, sổ BHXH, dân tộc/tôn giáo/quê quán và **người phụ thuộc** (giảm trừ gia cảnh). |
-| [`l10n_vn_address`](l10n_vn_address) | Đơn vị hành chính Việt Nam **2025**: 34 tỉnh/thành → phường/xã (bỏ cấp huyện); nhập địa chỉ chuẩn cho nhân viên & đối tác. |
+| [`sapiones_vn_address`](sapiones_vn_address) | Đơn vị hành chính Việt Nam **2025**: 34 tỉnh/thành → phường/xã (bỏ cấp huyện); nhập địa chỉ chuẩn cho nhân viên & đối tác. |
 | [`sapiones_hr_certificate`](sapiones_hr_certificate) | Quản lý **chứng chỉ / bằng cấp** nhân viên + **cảnh báo hết hạn** tự động (an toàn lao động, vận hành thiết bị…). |
 
 Cùng nền Odoo Community: hồ sơ & cơ cấu tổ chức, nghỉ phép (Time Off), chấm công check-in/out, báo cáo trực quan.
@@ -60,7 +60,7 @@ docker compose up -d                     # PostgreSQL 16 + Odoo 19 (container "s
 
 # Tạo DB và cài 3 module mã nguồn mở:
 docker exec sapiones odoo -d sapiones \
-  -i l10n_vn_hr,l10n_vn_address,sapiones_hr_certificate \
+  -i l10n_vn_hr,sapiones_vn_address,sapiones_hr_certificate \
   --db_host=db --db_user=odoo --db_password=odoo --stop-after-init --no-http
 docker restart sapiones
 ```

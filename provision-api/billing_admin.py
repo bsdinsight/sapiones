@@ -12,8 +12,9 @@
   python3 billing_admin.py show <mã bản kê>             # xem dòng + đường dẫn gửi khách
   python3 billing_admin.py enroll <ws>                  # cấp token cho workspace tạo trước khi có tính tiền
   python3 billing_admin.py price list                   # đơn giá đang có (theo ngày hiệu lực)
-  python3 billing_admin.py price set <khoá> <đ> [từ YYYY-MM-DD]   # khoá: admin | mobile | ai | project
+  python3 billing_admin.py price set <khoá> <đ> [từ YYYY-MM-DD]   # khoá: admin | mobile | ai | project | spend
   python3 billing_admin.py project <ws> on|off          # gói Dự án (mua thêm)
+  python3 billing_admin.py spend <ws> on|off            # gói Chi phí công tác (mua thêm)
   python3 billing_admin.py api <ws> <mỗi khoá> <cả ws>  # giới hạn API lượt/phút; '-' = mặc định, 0 = tắt
   python3 billing_admin.py mst <ws> <mã số thuế>        # ghi MST → quỹ AI theo công ty (gộp quỹ cũ)
   python3 billing_admin.py credit <ws|email|mst|khoá> [số tiền đ] [ghi chú]   # xem / nạp tay credit AI
@@ -143,10 +144,11 @@ def main():
             con.execute('INSERT OR REPLACE INTO prices(key, value, valid_from) VALUES (?,?,?)',
                         (args[1], int(args[2]), frm))
             print('Giá %s = %s từ %s (bản kê đã lập không đổi).' % (args[1], billing.vnd(int(args[2])), frm))
-        elif c == 'project' and len(args) == 2 and args[1] in ('on', 'off'):
-            n = con.execute('UPDATE tenants SET project_enabled=? WHERE tenant=?',
+        elif c in ('project', 'spend') and len(args) == 2 and args[1] in ('on', 'off'):
+            n = con.execute('UPDATE tenants SET %s_enabled=? WHERE tenant=?' % c,
                             (int(args[1] == 'on'), args[0])).rowcount
-            print(('Gói Dự án %s: %s. Workspace nhận ở lần đồng bộ tới.' % (args[0], args[1])) if n
+            label = 'Dự án' if c == 'project' else 'Chi phí công tác'
+            print(('Gói %s %s: %s. Workspace nhận ở lần đồng bộ tới.' % (label, args[0], args[1])) if n
                   else 'Không có workspace %s.' % args[0])
         elif c == 'api' and len(args) == 3:
             v = [None if a == '-' else int(a) for a in args[1:]]

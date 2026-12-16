@@ -6,6 +6,7 @@ cách tính đợt 2 chốt 15/12/2026, trang 1606 "Tính giá").
 - Nhân viên tính phí = có phiếu lương HOẶC dùng app/web/cổng trong tháng, mỗi người một lần
   (workspace gửi tổng + phần tách: có lương / chỉ dùng).
 - Dự án là gói mua thêm: cờ project_enabled; tính thêm theo người dùng Dự án trong tháng.
+- Chi phí công tác cũng là gói mua thêm (anh chốt 16/12/2026): cờ spend_enabled, tính theo người dùng trong tháng.
 - AI: 10 ứng viên miễn phí MỘT LẦN cho mỗi CÔNG TY (company_key = MST, chưa có thì email quản trị),
   xoá workspace đăng ký lại cùng công ty dùng chung quỹ. Sau đó trừ CREDIT trả trước (ai.py), KHÔNG
   vào bản kê tháng — mọi kênh tính như nhau (BA chốt 15/12/2026).
@@ -39,7 +40,8 @@ DB_PATH = os.environ.get('BILLING_DB', os.path.join(os.path.dirname(__file__), '
 PUBLIC_BASE = os.environ.get('BILLING_PUBLIC_BASE', 'https://register.sapiones.com')
 
 # Giá khởi tạo bảng prices (lần đầu chạy). Sau đó đổi giá bằng billing_admin.py price set.
-DEFAULT_PRICES = {'admin': 795000, 'mobile': 79500, 'ai': 53000,      # 'project': chưa có giá (chờ anh Đại)
+DEFAULT_PRICES = {'admin': 662500, 'mobile': 26500, 'ai': 53000,     # anh Đại chốt 16/12/2026
+                  'project': 26500, 'spend': 26500,
                   'credit_pack_1': 500000, 'credit_pack_2': 1000000}   # gói credit AI (anh chốt 15/12)
 FREE_ADMIN = int(os.environ.get('FREE_ADMIN', '1'))
 FREE_MOBILE = int(os.environ.get('FREE_MOBILE', '10'))
@@ -83,10 +85,12 @@ CREATE TABLE IF NOT EXISTS statements (
 # Cột thêm ở đợt 2 (bảng cũ trên VPS không có): thêm nếu thiếu.
 _COLUMNS = {
     'tenants': [('mst', 'TEXT'), ('company_key', 'TEXT'), ('project_enabled', 'INTEGER DEFAULT 0'),
-                ('project_now', 'INTEGER DEFAULT 0'),
+                ('project_now', 'INTEGER DEFAULT 0'), ('spend_enabled', 'INTEGER DEFAULT 0'),
+                ('spend_now', 'INTEGER DEFAULT 0'),
                 ('api_rate_per_key', 'INTEGER'), ('api_rate_per_workspace', 'INTEGER')],
     'usage': [('payslip_peak', 'INTEGER DEFAULT 0'), ('use_only_peak', 'INTEGER DEFAULT 0'),
-              ('project_peak', 'INTEGER DEFAULT 0'), ('project_billed', 'INTEGER DEFAULT 0')],
+              ('project_peak', 'INTEGER DEFAULT 0'), ('project_billed', 'INTEGER DEFAULT 0'),
+              ('spend_peak', 'INTEGER DEFAULT 0'), ('spend_billed', 'INTEGER DEFAULT 0')],
     'ai_usage': [('free', 'INTEGER')],
 }
 _ready = False
@@ -165,9 +169,11 @@ def void_statement(con, ref):
     for u in json.loads(st['billed'] or '[]'):
         _, month, da, dm = u[:4]
         dp = u[4] if len(u) > 4 else 0
+        ds = u[5] if len(u) > 5 else 0
         con.execute('UPDATE usage SET admin_billed=MAX(0, admin_billed-?), mobile_billed=MAX(0, mobile_billed-?), '
-                    'project_billed=MAX(0, project_billed-?) WHERE tenant=? AND month=?',
-                    (da, dm, dp, st['tenant'], month))
+                    'project_billed=MAX(0, project_billed-?), spend_billed=MAX(0, spend_billed-?) '
+                    'WHERE tenant=? AND month=?',
+                    (da, dm, dp, ds, st['tenant'], month))
     con.execute('UPDATE ai_usage SET billed_ref=NULL WHERE billed_ref=?', (ref,))
     con.execute('DELETE FROM periods WHERE statement_ref=?', (ref,))
     con.execute('UPDATE statements SET void=1 WHERE ref=?', (ref,))
@@ -226,8 +232,9 @@ def unbilled_lines(con, tenant):
     """Dòng dùng vượt + Dự án + AI chưa lập bản kê. Trả (lines, amount, updates) — updates ghi khi lập bản kê."""
     lines, amount, upd = [], 0, []
     p_admin, p_mobile, p_project = price(con, 'admin'), price(con, 'mobile'), price(con, 'project')
-    project_on = bool((con.execute('SELECT project_enabled FROM tenants WHERE tenant=?', (tenant,)).fetchone()
-                       or {'project_enabled': 0})['project_enabled'])
+    t = con.execute('SELECT project_enabled, spend_enabled FROM tenants WHERE tenant=?', (tenant,)).fetchone()
+    project_on, spend_on = bool(t and t['project_enabled']), bool(t and t['spend_enabled'])
+    p_spend = price(con, 'spend')
     for u in con.execute('SELECT * FROM usage WHERE tenant=? ORDER BY month', (tenant,)):
         aa, am = allowed_for_month(con, tenant, u['month'])
         over_a = max(0, u['admin_peak'] - aa) - u['admin_billed']
@@ -247,19 +254,22 @@ def unbilled_lines(con, tenant):
                 lines.append({'text': 'Trừ dùng vượt tháng %s đã tính (nay thuộc kỳ đã mua): %d %s' % (mm, -over, who),
                               'amount': over * pr})
             amount += over * pr
-        # Dự án: gói mua thêm, tính ngoài phí nhân viên theo người dùng Dự án trong tháng.
-        # Chưa có giá (anh chưa chốt) thì để nguyên, không đánh dấu đã tính.
-        over_p = 0
-        if project_on and p_project:
-            over_p = u['project_peak'] - u['project_billed']
-            if over_p > 0:
-                lines.append({'text': 'Dự án tháng %s: %d người dùng × %s' % (mm, over_p, vnd(p_project)),
-                              'amount': over_p * p_project})
-                amount += over_p * p_project
-            else:
-                over_p = 0
-        if over_a or over_m or over_p:
-            upd.append(('usage', u['month'], over_a, over_m, over_p))   # phần tính thêm / trừ lại (delta)
+        # Gói mua thêm (Dự án, Chi phí công tác): tính ngoài phí nhân viên theo người dùng trong tháng.
+        # Không có giá thì để nguyên, không đánh dấu đã tính.
+        extra = []
+        for on, pr, key, label in ((project_on, p_project, 'project', 'Dự án'),
+                                   (spend_on, p_spend, 'spend', 'Chi phí công tác')):
+            over = 0
+            if on and pr:
+                over = max(0, u[key + '_peak'] - u[key + '_billed'])
+                if over:
+                    lines.append({'text': '%s tháng %s: %d người dùng × %s' % (label, mm, over, vnd(pr)),
+                                  'amount': over * pr})
+                    amount += over * pr
+            extra.append(over)
+        over_p, over_s = extra
+        if over_a or over_m or over_p or over_s:
+            upd.append(('usage', u['month'], over_a, over_m, over_p, over_s))   # phần tính thêm / trừ lại (delta)
     # AI: quỹ miễn phí theo công ty đã trừ lúc dùng (cột free); ở đây chỉ tính lượt không miễn phí.
     ai = con.execute('SELECT candidate, free, billed_ref FROM ai_usage WHERE tenant=? ORDER BY used_at',
                      (tenant,)).fetchall()
@@ -292,8 +302,8 @@ def create_statement(con, tenant, kind, lines, due=None, extra_upd=None):
     for u in extra_upd or []:
         if u[0] == 'usage':
             con.execute('UPDATE usage SET admin_billed=admin_billed+?, mobile_billed=mobile_billed+?, '
-                        'project_billed=project_billed+? WHERE tenant=? AND month=?',
-                        (u[2], u[3], u[4] if len(u) > 4 else 0, tenant, u[1]))
+                        'project_billed=project_billed+?, spend_billed=spend_billed+? WHERE tenant=? AND month=?',
+                        (u[2], u[3], u[4] if len(u) > 4 else 0, u[5] if len(u) > 5 else 0, tenant, u[1]))
         elif u[0] == 'ai':
             con.executemany('UPDATE ai_usage SET billed_ref=? WHERE tenant=? AND candidate=?',
                             [(ref, tenant, c) for c in u[1]])
@@ -347,6 +357,7 @@ def state_for(con, tenant):
     t = con.execute('SELECT * FROM tenants WHERE tenant=?', (tenant,)).fetchone()
     if t:
         res['project_enabled'] = bool(t['project_enabled'])
+        res['spend_enabled'] = bool(t['spend_enabled'])
         for k in ('api_rate_per_key', 'api_rate_per_workspace'):
             if t[k] is not None:          # NULL = mặc định phía Odoo; 0 = tắt giới hạn
                 res[k] = t[k]
@@ -370,16 +381,17 @@ async def billing_sync(request: Request):
         if not row:
             return JSONResponse({'ok': False, 'error': 'unauthorized'}, status_code=403)
         counts = body.get('counts') or {}
-        con.execute('UPDATE tenants SET last_sync=?, admin_now=?, mobile_now=?, project_now=? WHERE tenant=?',
-                    (dt.datetime.now().isoformat(), int(counts.get('admin') or 0),
-                     int(counts.get('mobile') or 0), int(counts.get('project') or 0), tenant))
+        con.execute('UPDATE tenants SET last_sync=?, admin_now=?, mobile_now=?, project_now=?, spend_now=? '
+                    'WHERE tenant=?',
+                    (dt.datetime.now().isoformat(), int(counts.get('admin') or 0), int(counts.get('mobile') or 0),
+                     int(counts.get('project') or 0), int(counts.get('spend') or 0), tenant))
         for u in (body.get('usage') or [])[:24]:
             month = str(u.get('month') or '')[:7]
             if len(month) != 7:
                 continue
             mobile = int(u.get('mobile_peak') or 0)
             con.execute('INSERT INTO usage(tenant, month, admin_peak, mobile_peak, payslip_peak, use_only_peak, '
-                        'project_peak) VALUES (?,?,?,?,?,?,?) '
+                        'project_peak, spend_peak) VALUES (?,?,?,?,?,?,?,?) '
                         'ON CONFLICT(tenant, month) DO UPDATE SET '
                         'admin_peak=MAX(admin_peak, excluded.admin_peak), '
                         # phần tách đi theo lần tổng cao nhất
@@ -388,9 +400,11 @@ async def billing_sync(request: Request):
                         'use_only_peak=CASE WHEN excluded.mobile_peak>mobile_peak THEN excluded.use_only_peak '
                         '  ELSE use_only_peak END, '
                         'mobile_peak=MAX(mobile_peak, excluded.mobile_peak), '
-                        'project_peak=MAX(project_peak, excluded.project_peak)',
+                        'project_peak=MAX(project_peak, excluded.project_peak), '
+                        'spend_peak=MAX(spend_peak, excluded.spend_peak)',
                         (tenant, month, int(u.get('admin_peak') or 0), mobile, int(u.get('payslip_peak') or 0),
-                         int(u.get('use_only_peak') or 0), int(u.get('project_peak') or 0)))
+                         int(u.get('use_only_peak') or 0), int(u.get('project_peak') or 0),
+                         int(u.get('spend_peak') or 0)))
         # Ngưỡng an toàn: phần chưa tính quá 2.000.000 đ → lập bản kê bổ sung ngay
         has_open = con.execute('SELECT 1 FROM statements WHERE tenant=? AND paid_at IS NULL AND void=0',
                                (tenant,)).fetchone()

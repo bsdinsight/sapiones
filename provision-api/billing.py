@@ -15,7 +15,7 @@ cách tính đợt 2 chốt 15/12/2026, trang 1606 "Tính giá").
 - Giá niêm yết theo tháng (VND, tỷ giá cố định 26.500 đ/USD):
   795.000 đ/người quản trị, 79.500 đ/nhân viên dùng app, 53.000 đ/ứng viên dùng AI.
 - Miễn phí: 1 người quản trị + 10 nhân viên app + 10 ứng viên AI (một lần).
-- Thu theo kỳ trả trước 6 tháng, tính đủ 6 tháng, không giảm giá (anh Đại chốt 16/12/2026).
+- Thu theo kỳ trả trước, khách chọn (anh Đại chốt 16/12/2026): 6 tháng trả 6, hoặc 1 năm trả 10 (tặng 2 tháng).
 - Dùng vượt cộng vào bản kê kỳ sau; cộng dồn quá 2.000.000 đ thì lập bản kê bổ sung.
 - Bản kê quá hạn 14 ngày → khoá mềm (workspace vẫn xem/xuất dữ liệu được).
 - Không chịu thuế GTGT.
@@ -86,7 +86,7 @@ CREATE TABLE IF NOT EXISTS statements (
 _COLUMNS = {
     'tenants': [('mst', 'TEXT'), ('company_key', 'TEXT'), ('project_enabled', 'INTEGER DEFAULT 0'),
                 ('project_now', 'INTEGER DEFAULT 0'), ('spend_enabled', 'INTEGER DEFAULT 0'),
-                ('spend_now', 'INTEGER DEFAULT 0'),
+                ('spend_now', 'INTEGER DEFAULT 0'), ('term_months', 'INTEGER DEFAULT 6'),
                 ('api_rate_per_key', 'INTEGER'), ('api_rate_per_workspace', 'INTEGER')],
     'usage': [('payslip_peak', 'INTEGER DEFAULT 0'), ('use_only_peak', 'INTEGER DEFAULT 0'),
               ('project_peak', 'INTEGER DEFAULT 0'), ('project_billed', 'INTEGER DEFAULT 0'),
@@ -315,14 +315,24 @@ def add_months(d, n):
     return dt.date(d.year + y, m + 1, 1)
 
 
-def create_term(con, tenant, admin, mobile, start=None):
-    """Lập bản kê kỳ mới: mọi kỳ 6 tháng, tính đủ 6 tháng.
+TERMS = {6: 6, 12: 10}   # số tháng của kỳ → số tháng phải trả (1 năm tặng 2 tháng)
+
+
+def term_months(con, tenant):
+    """Kỳ khách chọn (Odoo gửi lên khi đồng bộ); mặc định 6 tháng."""
+    row = con.execute('SELECT term_months FROM tenants WHERE tenant=?', (tenant,)).fetchone()
+    return row['term_months'] if row and row['term_months'] in TERMS else 6
+
+
+def create_term(con, tenant, admin, mobile, start=None, months=None):
+    """Lập bản kê kỳ mới theo kỳ khách chọn: 6 tháng trả 6, hoặc 12 tháng trả 10.
     Kỳ bắt đầu ngày 1 của tháng; cộng thêm dùng vượt + AI chưa tính."""
     if start is None:
         last = con.execute('SELECT end FROM periods WHERE tenant=? ORDER BY end DESC LIMIT 1', (tenant,)).fetchone()
         start = (dt.date.fromisoformat(last['end']) + dt.timedelta(days=1)) if last and \
             dt.date.fromisoformat(last['end']) >= today() else today().replace(day=1)
-    months = billed = 6
+    months = months if months in TERMS else term_months(con, tenant)
+    billed = TERMS[months]
     end = add_months(start, months) - dt.timedelta(days=1)
     span = '%s – %s' % (start.strftime('%d/%m/%Y'), end.strftime('%d/%m/%Y'))
     lines = []
@@ -333,6 +343,8 @@ def create_term(con, tenant, admin, mobile, start=None):
     if mobile:
         lines.append({'text': 'Nhân viên (có phiếu lương hoặc dùng app/web): %d × %s × %d tháng (%s)' % (
             mobile, vnd(p_mobile), billed, span), 'amount': mobile * p_mobile * billed})
+    if billed < months:
+        lines.append({'text': 'Kỳ 1 năm: trả %d tháng, tặng %d tháng' % (billed, months - billed), 'amount': 0})
     # Ghi kỳ trước rồi mới tính dùng vượt: tháng nằm trong kỳ mới được tính theo số đã mua.
     pid = con.execute('INSERT INTO periods(tenant, start, end, admin, mobile) VALUES (?,?,?,?,?)',
                       (tenant, start.isoformat(), end.isoformat(), admin, mobile)).lastrowid
@@ -358,6 +370,7 @@ def state_for(con, tenant):
     if t:
         res['project_enabled'] = bool(t['project_enabled'])
         res['spend_enabled'] = bool(t['spend_enabled'])
+        res['term_months'] = t['term_months'] if t['term_months'] in TERMS else 6
         for k in ('api_rate_per_key', 'api_rate_per_workspace'):
             if t[k] is not None:          # NULL = mặc định phía Odoo; 0 = tắt giới hạn
                 res[k] = t[k]
@@ -381,6 +394,8 @@ async def billing_sync(request: Request):
         if not row:
             return JSONResponse({'ok': False, 'error': 'unauthorized'}, status_code=403)
         counts = body.get('counts') or {}
+        if body.get('term_months') in (6, 12):
+            con.execute('UPDATE tenants SET term_months=? WHERE tenant=?', (body['term_months'], tenant))
         con.execute('UPDATE tenants SET last_sync=?, admin_now=?, mobile_now=?, project_now=?, spend_now=? '
                     'WHERE tenant=?',
                     (dt.datetime.now().isoformat(), int(counts.get('admin') or 0), int(counts.get('mobile') or 0),

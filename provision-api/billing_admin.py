@@ -3,7 +3,7 @@
 """Công cụ của BSD quản lý tiền workspace SaaS (chạy trên VPS, cùng thư mục provision-api).
 
   python3 billing_admin.py list                         # workspace, đang dùng, kỳ, bản kê mở
-  python3 billing_admin.py term <ws> <quản trị> <app>   # lập bản kê kỳ mới (kỳ 6 tháng)
+  python3 billing_admin.py term <ws> <quản trị> <app> [6|12]   # lập bản kê kỳ mới: 6 tháng trả 6 / 12 tháng trả 10; trống = kỳ khách chọn
       <quản trị> <app> = số MUA THÊM ngoài phần miễn phí (1 quản trị + 10 app luôn được miễn).
       Vd workspace dùng 3 quản trị + 25 app → term <ws> 2 15.
   python3 billing_admin.py extra <ws>                   # lập bản kê dùng vượt + AI chưa tính (nếu có)
@@ -96,10 +96,11 @@ def main():
     with billing._lock, billing.db() as con:
         if c == 'list':
             cmd_list(con)
-        elif c == 'term' and len(args) == 3:
+        elif c == 'term' and len(args) in (3, 4):
             if not con.execute('SELECT 1 FROM tenants WHERE tenant=?', (args[0],)).fetchone():
                 sys.exit('Workspace %s chưa đăng ký tính tiền (chạy enroll trước).' % args[0])
-            ref = billing.create_term(con, args[0], int(args[1]), int(args[2]))
+            ref = billing.create_term(con, args[0], int(args[1]), int(args[2]),
+                                     months=int(args[3]) if len(args) == 4 else None)
             show(con, ref)
         elif c == 'extra' and len(args) == 1:
             lines, amount, upd = billing.unbilled_lines(con, args[0])

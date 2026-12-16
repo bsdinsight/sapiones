@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Đa công ty: mỗi người chỉ thấy bản ghi của các công ty đang chọn (luật toàn cục, cộng dồn
+     với luật theo nhóm). Bản ghi không gắn công ty thì dùng chung. -->
+<odoo>
+    <data noupdate="0">
+        <record id="rule_sapiones_hr_certificate_multi_company" model="ir.rule">
+            <field name="name">sapiones.hr.certificate: đa công ty</field>
+            <field name="model_id" ref="model_sapiones_hr_certificate"/>
+            <field name="global" eval="True"/>
+            <field name="domain_force">['|', ('company_id', '=', False), ('company_id', 'in', company_ids)]</field>
+        </record>
+    </data>
+</odoo>

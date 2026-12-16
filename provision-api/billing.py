@@ -1,11 +1,21 @@
 # -*- coding: utf-8 -*-
-"""Tính tiền workspace SaaS Sapiones (trang Cây tài liệu 1498, anh Đại duyệt 10/12/2026).
+"""Tính tiền workspace SaaS Sapiones (trang Cây tài liệu 1498, anh Đại duyệt 10/12/2026;
+cách tính đợt 2 chốt 15/12/2026, trang 1606 "Tính giá").
+
+Đợt 2 (15/12/2026):
+- Nhân viên tính phí = có phiếu lương HOẶC dùng app/web/cổng trong tháng, mỗi người một lần
+  (workspace gửi tổng + phần tách: có lương / chỉ dùng).
+- Dự án là gói mua thêm: cờ project_enabled; tính thêm theo người dùng Dự án trong tháng.
+- AI: 10 ứng viên miễn phí MỘT LẦN cho mỗi CÔNG TY (company_key = MST, chưa có thì email quản trị),
+  xoá workspace đăng ký lại cùng công ty dùng chung quỹ. Sau đó trừ CREDIT trả trước (ai.py), KHÔNG
+  vào bản kê tháng — mọi kênh tính như nhau (BA chốt 15/12/2026).
+- Đơn giá trong bảng prices (có ngày hiệu lực), đổi bằng billing_admin.py price, không sửa code.
 
 - Giá niêm yết theo tháng (VND, tỷ giá cố định 26.500 đ/USD):
   795.000 đ/người quản trị, 79.500 đ/nhân viên dùng app, 53.000 đ/ứng viên dùng AI.
 - Miễn phí: 1 người quản trị + 10 nhân viên app + 10 ứng viên AI (một lần).
 - Thu theo kỳ trả trước: kỳ đầu 6 tháng (tính đủ), các kỳ sau 12 tháng (trả 10).
-- Dùng vượt + AI cộng vào bản kê kỳ sau; cộng dồn quá 2.000.000 đ thì lập bản kê bổ sung.
+- Dùng vượt cộng vào bản kê kỳ sau; cộng dồn quá 2.000.000 đ thì lập bản kê bổ sung.
 - Bản kê quá hạn 14 ngày → khoá mềm (workspace vẫn xem/xuất dữ liệu được).
 - Không chịu thuế GTGT.
 
@@ -28,9 +38,9 @@ from fastapi.responses import HTMLResponse, JSONResponse
 DB_PATH = os.environ.get('BILLING_DB', os.path.join(os.path.dirname(__file__), 'billing.db'))
 PUBLIC_BASE = os.environ.get('BILLING_PUBLIC_BASE', 'https://register.sapiones.com')
 
-PRICE_ADMIN = int(os.environ.get('PRICE_ADMIN', '795000'))
-PRICE_MOBILE = int(os.environ.get('PRICE_MOBILE', '79500'))
-PRICE_AI = int(os.environ.get('PRICE_AI', '53000'))
+# Giá khởi tạo bảng prices (lần đầu chạy). Sau đó đổi giá bằng billing_admin.py price set.
+DEFAULT_PRICES = {'admin': 795000, 'mobile': 79500, 'ai': 53000,      # 'project': chưa có giá (chờ anh Đại)
+                  'credit_pack_1': 500000, 'credit_pack_2': 1000000}   # gói credit AI (anh chốt 15/12)
 FREE_ADMIN = int(os.environ.get('FREE_ADMIN', '1'))
 FREE_MOBILE = int(os.environ.get('FREE_MOBILE', '10'))
 FREE_AI = int(os.environ.get('FREE_AI', '10'))
@@ -59,6 +69,10 @@ CREATE TABLE IF NOT EXISTS usage (
 CREATE TABLE IF NOT EXISTS ai_usage (
   tenant TEXT NOT NULL, candidate TEXT NOT NULL, used_at TEXT NOT NULL, billed_ref TEXT,
   PRIMARY KEY (tenant, candidate));
+CREATE TABLE IF NOT EXISTS prices (
+  key TEXT NOT NULL, value INTEGER NOT NULL, valid_from TEXT NOT NULL, PRIMARY KEY (key, valid_from));
+CREATE TABLE IF NOT EXISTS ai_quota (
+  company_key TEXT PRIMARY KEY, free_used INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS statements (
   ref TEXT PRIMARY KEY, tenant TEXT NOT NULL, kind TEXT NOT NULL, issued TEXT NOT NULL, due TEXT NOT NULL,
   amount INTEGER NOT NULL, lines TEXT NOT NULL, view_key TEXT NOT NULL, paid_at TEXT, void INTEGER DEFAULT 0,
@@ -66,11 +80,81 @@ CREATE TABLE IF NOT EXISTS statements (
 """
 
 
+# Cột thêm ở đợt 2 (bảng cũ trên VPS không có): thêm nếu thiếu.
+_COLUMNS = {
+    'tenants': [('mst', 'TEXT'), ('company_key', 'TEXT'), ('project_enabled', 'INTEGER DEFAULT 0'),
+                ('project_now', 'INTEGER DEFAULT 0'),
+                ('api_rate_per_key', 'INTEGER'), ('api_rate_per_workspace', 'INTEGER')],
+    'usage': [('payslip_peak', 'INTEGER DEFAULT 0'), ('use_only_peak', 'INTEGER DEFAULT 0'),
+              ('project_peak', 'INTEGER DEFAULT 0'), ('project_billed', 'INTEGER DEFAULT 0')],
+    'ai_usage': [('free', 'INTEGER')],
+}
+_ready = False
+
+
+def _migrate(con):
+    for table, cols in _COLUMNS.items():
+        have = {r[1] for r in con.execute('PRAGMA table_info(%s)' % table)}
+        for name, decl in cols:
+            if name not in have:
+                con.execute('ALTER TABLE %s ADD COLUMN %s %s' % (table, name, decl))
+    for k, v in DEFAULT_PRICES.items():     # khoá giá chưa có thì thêm; đã có thì giữ giá BSD đặt
+        if not con.execute('SELECT 1 FROM prices WHERE key=?', (k,)).fetchone():
+            con.execute('INSERT INTO prices(key, value, valid_from) VALUES (?,?,?)',
+                        (k, int(os.environ.get('PRICE_' + k.upper(), v)), '2000-01-01'))
+    # company_key cho tenant cũ; lượt AI cũ: 10 ứng viên đầu của workspace là miễn phí (cách tính cũ).
+    for t in con.execute('SELECT tenant, email, mst FROM tenants WHERE company_key IS NULL').fetchall():
+        con.execute('UPDATE tenants SET company_key=? WHERE tenant=?',
+                    (company_key(t['email'], t['mst']) or 'ws:' + t['tenant'], t['tenant']))
+    for t in con.execute('SELECT DISTINCT tenant FROM ai_usage WHERE free IS NULL').fetchall():
+        rows = con.execute('SELECT candidate FROM ai_usage WHERE tenant=? ORDER BY used_at', (t[0],)).fetchall()
+        for i, r in enumerate(rows):
+            con.execute('UPDATE ai_usage SET free=? WHERE tenant=? AND candidate=?', (int(i < FREE_AI), t[0], r[0]))
+        key = _tenant_key(con, t[0])
+        used = sum(1 for i in range(len(rows)) if i < FREE_AI)
+        con.execute('INSERT INTO ai_quota(company_key, free_used) VALUES (?,?) ON CONFLICT(company_key) '
+                    'DO UPDATE SET free_used=MAX(free_used, excluded.free_used)', (key, used))
+
+
 def db():
+    global _ready
     con = sqlite3.connect(DB_PATH, timeout=30)
     con.row_factory = sqlite3.Row
-    con.executescript(SCHEMA)
+    if not _ready:
+        con.executescript(SCHEMA)
+        with con:
+            _migrate(con)
+        _ready = True
     return con
+
+
+# ── Đơn giá (bảng prices) ─────────────────────────────────────────────────
+def price(con, key, on=None):
+    """Đơn giá hiệu lực tại ngày `on` (mặc định hôm nay). None = chưa có giá (vd Dự án chờ anh chốt)."""
+    row = con.execute('SELECT value FROM prices WHERE key=? AND valid_from<=? ORDER BY valid_from DESC LIMIT 1',
+                      (key, (on or today()).isoformat())).fetchone() \
+        or con.execute('SELECT value FROM prices WHERE key=? ORDER BY valid_from LIMIT 1', (key,)).fetchone()
+    return row['value'] if row else None
+
+
+# ── Định danh công ty (quỹ AI dùng chung, chống lách bằng xoá / tạo lại workspace) ──
+def norm_mst(mst):
+    """MST chỉ giữ chữ số và dấu '-' của mã chi nhánh (vd 0101234567-001)."""
+    s = ''.join(ch for ch in str(mst or '') if ch.isdigit() or ch == '-').strip('-')
+    return s if len(s.replace('-', '')) >= 10 else ''
+
+
+def company_key(email, mst=''):
+    m = norm_mst(mst)
+    if m:
+        return 'mst:' + m
+    e = (email or '').strip().lower()
+    return ('email:' + e) if e else ''
+
+
+def _tenant_key(con, tenant):
+    row = con.execute('SELECT company_key FROM tenants WHERE tenant=?', (tenant,)).fetchone()
+    return (row and row['company_key']) or 'ws:' + tenant
 
 
 def void_statement(con, ref):
@@ -78,9 +162,12 @@ def void_statement(con, ref):
     st = con.execute('SELECT * FROM statements WHERE ref=? AND paid_at IS NULL AND void=0', (ref,)).fetchone()
     if not st:
         return False
-    for _, month, da, dm in json.loads(st['billed'] or '[]'):
-        con.execute('UPDATE usage SET admin_billed=MAX(0, admin_billed-?), mobile_billed=MAX(0, mobile_billed-?) '
-                    'WHERE tenant=? AND month=?', (da, dm, st['tenant'], month))
+    for u in json.loads(st['billed'] or '[]'):
+        _, month, da, dm = u[:4]
+        dp = u[4] if len(u) > 4 else 0
+        con.execute('UPDATE usage SET admin_billed=MAX(0, admin_billed-?), mobile_billed=MAX(0, mobile_billed-?), '
+                    'project_billed=MAX(0, project_billed-?) WHERE tenant=? AND month=?',
+                    (da, dm, dp, st['tenant'], month))
     con.execute('UPDATE ai_usage SET billed_ref=NULL WHERE billed_ref=?', (ref,))
     con.execute('DELETE FROM periods WHERE statement_ref=?', (ref,))
     con.execute('UPDATE statements SET void=1 WHERE ref=?', (ref,))
@@ -108,10 +195,11 @@ def new_token():
     return secrets.token_urlsafe(32)
 
 
-def register_tenant(tenant, token, email='', company=''):
+def register_tenant(tenant, token, email='', company='', mst=''):
     with _lock, db() as con:
-        con.execute('INSERT OR REPLACE INTO tenants(tenant, token_hash, email, company, created_at) '
-                    'VALUES (?,?,?,?,?)', (tenant, _h(token), email, company, dt.datetime.now().isoformat()))
+        con.execute('INSERT OR REPLACE INTO tenants(tenant, token_hash, email, company, created_at, mst, company_key) '
+                    'VALUES (?,?,?,?,?,?,?)', (tenant, _h(token), email, company, dt.datetime.now().isoformat(),
+                                               norm_mst(mst) or None, company_key(email, mst) or 'ws:' + tenant))
 
 
 def _auth(con, tenant, token):
@@ -135,31 +223,53 @@ def allowed_for_month(con, tenant, month):
 
 
 def unbilled_lines(con, tenant):
-    """Dòng dùng vượt + AI chưa lập bản kê. Trả (lines, amount, updates) — updates ghi khi lập bản kê."""
+    """Dòng dùng vượt + Dự án + AI chưa lập bản kê. Trả (lines, amount, updates) — updates ghi khi lập bản kê."""
     lines, amount, upd = [], 0, []
+    p_admin, p_mobile, p_project = price(con, 'admin'), price(con, 'mobile'), price(con, 'project')
+    project_on = bool((con.execute('SELECT project_enabled FROM tenants WHERE tenant=?', (tenant,)).fetchone()
+                       or {'project_enabled': 0})['project_enabled'])
     for u in con.execute('SELECT * FROM usage WHERE tenant=? ORDER BY month', (tenant,)):
         aa, am = allowed_for_month(con, tenant, u['month'])
         over_a = max(0, u['admin_peak'] - aa) - u['admin_billed']
         over_m = max(0, u['mobile_peak'] - am) - u['mobile_billed']
         mm = '%s/%s' % (u['month'][5:], u['month'][:4])
+        split = ''
+        if u['payslip_peak'] or u['use_only_peak']:
+            split = ' (tháng có %d nhân viên tính phí: %d có phiếu lương, %d chỉ dùng app/web)' % (
+                u['mobile_peak'], u['payslip_peak'], u['use_only_peak'])
         # over > 0: dùng vượt chưa tính. over < 0: đã tính vượt nhưng sau đó kỳ mua phủ lại tháng này → trừ lại.
-        for over, price, who in ((over_a, PRICE_ADMIN, 'người quản trị'), (over_m, PRICE_MOBILE, 'nhân viên app')):
+        for over, pr, who, note in ((over_a, p_admin, 'người quản trị', ''),
+                                    (over_m, p_mobile, 'nhân viên', split)):
             if over > 0:
-                lines.append({'text': 'Dùng vượt tháng %s: %d %s × %s' % (mm, over, who, vnd(price)),
-                              'amount': over * price})
+                lines.append({'text': 'Dùng vượt tháng %s: %d %s × %s%s' % (mm, over, who, vnd(pr), note),
+                              'amount': over * pr})
             elif over < 0:
                 lines.append({'text': 'Trừ dùng vượt tháng %s đã tính (nay thuộc kỳ đã mua): %d %s' % (mm, -over, who),
-                              'amount': over * price})
-            amount += over * price
-        if over_a or over_m:
-            upd.append(('usage', u['month'], over_a, over_m))   # phần tính thêm / trừ lại (delta)
-    # AI: 10 ứng viên đầu tiên của workspace miễn phí (một lần)
-    ai = con.execute('SELECT candidate, billed_ref FROM ai_usage WHERE tenant=? ORDER BY used_at', (tenant,)).fetchall()
-    chargeable = [r['candidate'] for i, r in enumerate(ai) if i >= FREE_AI and not r['billed_ref']]
+                              'amount': over * pr})
+            amount += over * pr
+        # Dự án: gói mua thêm, tính ngoài phí nhân viên theo người dùng Dự án trong tháng.
+        # Chưa có giá (anh chưa chốt) thì để nguyên, không đánh dấu đã tính.
+        over_p = 0
+        if project_on and p_project:
+            over_p = u['project_peak'] - u['project_billed']
+            if over_p > 0:
+                lines.append({'text': 'Dự án tháng %s: %d người dùng × %s' % (mm, over_p, vnd(p_project)),
+                              'amount': over_p * p_project})
+                amount += over_p * p_project
+            else:
+                over_p = 0
+        if over_a or over_m or over_p:
+            upd.append(('usage', u['month'], over_a, over_m, over_p))   # phần tính thêm / trừ lại (delta)
+    # AI: quỹ miễn phí theo công ty đã trừ lúc dùng (cột free); ở đây chỉ tính lượt không miễn phí.
+    ai = con.execute('SELECT candidate, free, billed_ref FROM ai_usage WHERE tenant=? ORDER BY used_at',
+                     (tenant,)).fetchall()
+    chargeable = [r['candidate'] for r in ai if not r['free'] and not r['billed_ref']]
     if chargeable:
-        lines.append({'text': 'Ứng viên dùng AI: %d × %s' % (len(chargeable), vnd(PRICE_AI)),
-                      'amount': len(chargeable) * PRICE_AI})
-        amount += len(chargeable) * PRICE_AI
+        p_ai = price(con, 'ai')
+        free_used = sum(1 for r in ai if r['free'])
+        lines.append({'text': 'Ứng viên phỏng vấn AI: %d × %s (đã dùng %d ứng viên miễn phí)' % (
+            len(chargeable), vnd(p_ai), free_used), 'amount': len(chargeable) * p_ai})
+        amount += len(chargeable) * p_ai
         upd.append(('ai', chargeable))
     return lines, amount, upd
 
@@ -181,8 +291,9 @@ def create_statement(con, tenant, kind, lines, due=None, extra_upd=None):
                  json.dumps([u for u in extra_upd or [] if u[0] == 'usage'])))
     for u in extra_upd or []:
         if u[0] == 'usage':
-            con.execute('UPDATE usage SET admin_billed=admin_billed+?, mobile_billed=mobile_billed+? '
-                        'WHERE tenant=? AND month=?', (u[2], u[3], tenant, u[1]))
+            con.execute('UPDATE usage SET admin_billed=admin_billed+?, mobile_billed=mobile_billed+?, '
+                        'project_billed=project_billed+? WHERE tenant=? AND month=?',
+                        (u[2], u[3], u[4] if len(u) > 4 else 0, tenant, u[1]))
         elif u[0] == 'ai':
             con.executemany('UPDATE ai_usage SET billed_ref=? WHERE tenant=? AND candidate=?',
                             [(ref, tenant, c) for c in u[1]])
@@ -206,12 +317,13 @@ def create_term(con, tenant, admin, mobile, start=None):
     end = add_months(start, months) - dt.timedelta(days=1)
     span = '%s – %s' % (start.strftime('%d/%m/%Y'), end.strftime('%d/%m/%Y'))
     lines = []
+    p_admin, p_mobile = price(con, 'admin', start), price(con, 'mobile', start)
     if admin:
-        lines.append({'text': 'Người quản trị: %d × %s × %d tháng (%s)' % (admin, vnd(PRICE_ADMIN), billed, span),
-                      'amount': admin * PRICE_ADMIN * billed})
+        lines.append({'text': 'Người quản trị: %d × %s × %d tháng (%s)' % (admin, vnd(p_admin), billed, span),
+                      'amount': admin * p_admin * billed})
     if mobile:
-        lines.append({'text': 'Nhân viên dùng app: %d × %s × %d tháng (%s)' % (mobile, vnd(PRICE_MOBILE), billed, span),
-                      'amount': mobile * PRICE_MOBILE * billed})
+        lines.append({'text': 'Nhân viên (có phiếu lương hoặc dùng app/web): %d × %s × %d tháng (%s)' % (
+            mobile, vnd(p_mobile), billed, span), 'amount': mobile * p_mobile * billed})
     if not first:
         lines.append({'text': 'Kỳ 12 tháng: trả 10 tháng, tặng 2 tháng', 'amount': 0})
     # Ghi kỳ trước rồi mới tính dùng vượt: tháng nằm trong kỳ mới được tính theo số đã mua.
@@ -235,6 +347,14 @@ def state_for(con, tenant):
     res = {'ok': True, 'paid_admin': p['admin'] if p else 0, 'paid_mobile': p['mobile'] if p else 0,
            'period_start': p['start'] if p else None, 'period_end': p['end'] if p else None,
            'locked': locked, 'due_ref': None, 'due_amount': 0, 'due_date': None, 'due_url': None}
+    t = con.execute('SELECT * FROM tenants WHERE tenant=?', (tenant,)).fetchone()
+    if t:
+        res['project_enabled'] = bool(t['project_enabled'])
+        for k in ('api_rate_per_key', 'api_rate_per_workspace'):
+            if t[k] is not None:          # NULL = mặc định phía Odoo; 0 = tắt giới hạn
+                res[k] = t[k]
+    import ai   # AI: quỹ miễn phí + credit theo công ty
+    res.update({'ai_' + k: v for k, v in ai.quota(ai.ensure(con), _tenant_key(con, tenant)).items()})
     if open_st:
         res.update({'due_ref': open_st['ref'], 'due_amount': open_st['amount'], 'due_date': open_st['due'],
                     'due_url': '%s/v1/billing/statement/%s?k=%s' % (PUBLIC_BASE, open_st['ref'], open_st['view_key'])})
@@ -253,18 +373,27 @@ async def billing_sync(request: Request):
         if not row:
             return JSONResponse({'ok': False, 'error': 'unauthorized'}, status_code=403)
         counts = body.get('counts') or {}
-        con.execute('UPDATE tenants SET last_sync=?, admin_now=?, mobile_now=? WHERE tenant=?',
+        con.execute('UPDATE tenants SET last_sync=?, admin_now=?, mobile_now=?, project_now=? WHERE tenant=?',
                     (dt.datetime.now().isoformat(), int(counts.get('admin') or 0),
-                     int(counts.get('mobile') or 0), tenant))
+                     int(counts.get('mobile') or 0), int(counts.get('project') or 0), tenant))
         for u in (body.get('usage') or [])[:24]:
             month = str(u.get('month') or '')[:7]
             if len(month) != 7:
                 continue
-            con.execute('INSERT INTO usage(tenant, month, admin_peak, mobile_peak) VALUES (?,?,?,?) '
+            mobile = int(u.get('mobile_peak') or 0)
+            con.execute('INSERT INTO usage(tenant, month, admin_peak, mobile_peak, payslip_peak, use_only_peak, '
+                        'project_peak) VALUES (?,?,?,?,?,?,?) '
                         'ON CONFLICT(tenant, month) DO UPDATE SET '
                         'admin_peak=MAX(admin_peak, excluded.admin_peak), '
-                        'mobile_peak=MAX(mobile_peak, excluded.mobile_peak)',
-                        (tenant, month, int(u.get('admin_peak') or 0), int(u.get('mobile_peak') or 0)))
+                        # phần tách đi theo lần tổng cao nhất
+                        'payslip_peak=CASE WHEN excluded.mobile_peak>mobile_peak THEN excluded.payslip_peak '
+                        '  ELSE payslip_peak END, '
+                        'use_only_peak=CASE WHEN excluded.mobile_peak>mobile_peak THEN excluded.use_only_peak '
+                        '  ELSE use_only_peak END, '
+                        'mobile_peak=MAX(mobile_peak, excluded.mobile_peak), '
+                        'project_peak=MAX(project_peak, excluded.project_peak)',
+                        (tenant, month, int(u.get('admin_peak') or 0), mobile, int(u.get('payslip_peak') or 0),
+                         int(u.get('use_only_peak') or 0), int(u.get('project_peak') or 0)))
         # Ngưỡng an toàn: phần chưa tính quá 2.000.000 đ → lập bản kê bổ sung ngay
         has_open = con.execute('SELECT 1 FROM statements WHERE tenant=? AND paid_at IS NULL AND void=0',
                                (tenant,)).fetchone()
@@ -281,8 +410,11 @@ async def billing_sync(request: Request):
 @router.get('/v1/billing/statement/{ref}', response_class=HTMLResponse)
 def billing_statement(ref: str, k: str = ''):
     with db() as con:
-        st = con.execute('SELECT s.*, t.company, t.email FROM statements s JOIN tenants t USING (tenant) '
+        st = con.execute('SELECT s.*, t.company, t.email FROM statements s LEFT JOIN tenants t USING (tenant) '
                          'WHERE ref=?', (ref,)).fetchone()
+        if st and st['kind'] == 'credit':
+            import ai
+            credit_company = ai._company_of(ai.ensure(con), st['tenant'])
     if not st or not k or not secrets.compare_digest(st['view_key'], k):
         return HTMLResponse('<h3>Không tìm thấy bản kê.</h3>', status_code=404)
     rows = ''.join('<tr><td>%s</td><td class="r">%s</td></tr>' % (escape(l['text']), vnd(l['amount']))
@@ -308,14 +440,18 @@ table{width:100%%;border-collapse:collapse}td{padding:8px;border-bottom:1px soli
 tfoot td{font-weight:700;border-top:2px solid #111}.muted{color:#6b7280;font-size:14px}.paid{color:#047857;font-weight:600}
 </style></head><body>
 <h2>Bản kê dịch vụ Sapiones %(ref)s</h2>
-<p>%(company)s · workspace <b>%(tenant)s.sapiones.com</b><br>
+<p>%(company)s%(where)s<br>
 Ngày lập %(issued)s · Hạn thanh toán %(due)s</p>
 <table><tbody>%(rows)s</tbody><tfoot><tr><td>Tổng cộng</td><td class="r">%(total)s</td></tr></tfoot></table>
-<p class="muted">Dịch vụ phần mềm Sapiones, không chịu thuế GTGT. Quá hạn %(lock)d ngày chưa thanh toán,
-workspace bị khoá mềm (vẫn xem và xuất được dữ liệu).</p>
+<p class="muted">Dịch vụ phần mềm Sapiones, không chịu thuế GTGT. %(note)s</p>
 %(pay)s
 <p class="muted">BSD · info@bsdinsight.com · sapiones.com</p></body></html>""" % {
-        'ref': escape(st['ref']), 'company': escape(st['company'] or ''), 'tenant': escape(st['tenant']),
+        'ref': escape(st['ref']),
+        'company': escape(credit_company if st['kind'] == 'credit' else (st['company'] or '')),
+        'where': '' if st['kind'] == 'credit' else ' · workspace <b>%s.sapiones.com</b>' % escape(st['tenant']),
+        'note': ('Credit được cộng ngay khi BSD nhận tiền và không hết hạn.' if st['kind'] == 'credit' else
+                 'Quá hạn %d ngày chưa thanh toán, workspace bị khoá mềm (vẫn xem và xuất được dữ liệu).'
+                 % LOCK_AFTER_DAYS),
         'issued': d(st['issued']), 'due': d(st['due']), 'rows': rows, 'total': vnd(st['amount']),
-        'lock': LOCK_AFTER_DAYS, 'pay': pay}
+        'pay': pay}
     return HTMLResponse(html)

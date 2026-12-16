@@ -14,7 +14,7 @@ cách tính đợt 2 chốt 15/12/2026, trang 1606 "Tính giá").
 - Giá niêm yết theo tháng (VND, tỷ giá cố định 26.500 đ/USD):
   795.000 đ/người quản trị, 79.500 đ/nhân viên dùng app, 53.000 đ/ứng viên dùng AI.
 - Miễn phí: 1 người quản trị + 10 nhân viên app + 10 ứng viên AI (một lần).
-- Thu theo kỳ trả trước: kỳ đầu 6 tháng (tính đủ), các kỳ sau 12 tháng (trả 10).
+- Thu theo kỳ trả trước 6 tháng, tính đủ 6 tháng, không giảm giá (anh Đại chốt 16/12/2026).
 - Dùng vượt cộng vào bản kê kỳ sau; cộng dồn quá 2.000.000 đ thì lập bản kê bổ sung.
 - Bản kê quá hạn 14 ngày → khoá mềm (workspace vẫn xem/xuất dữ liệu được).
 - Không chịu thuế GTGT.
@@ -306,14 +306,13 @@ def add_months(d, n):
 
 
 def create_term(con, tenant, admin, mobile, start=None):
-    """Lập bản kê kỳ mới. Kỳ đầu tiên của workspace: 6 tháng tính đủ; từ kỳ hai: 12 tháng trả 10.
+    """Lập bản kê kỳ mới: mọi kỳ 6 tháng, tính đủ 6 tháng.
     Kỳ bắt đầu ngày 1 của tháng; cộng thêm dùng vượt + AI chưa tính."""
-    first = con.execute('SELECT COUNT(*) FROM periods WHERE tenant=?', (tenant,)).fetchone()[0] == 0
     if start is None:
         last = con.execute('SELECT end FROM periods WHERE tenant=? ORDER BY end DESC LIMIT 1', (tenant,)).fetchone()
         start = (dt.date.fromisoformat(last['end']) + dt.timedelta(days=1)) if last and \
             dt.date.fromisoformat(last['end']) >= today() else today().replace(day=1)
-    months, billed = (6, 6) if first else (12, 10)
+    months = billed = 6
     end = add_months(start, months) - dt.timedelta(days=1)
     span = '%s – %s' % (start.strftime('%d/%m/%Y'), end.strftime('%d/%m/%Y'))
     lines = []
@@ -324,8 +323,6 @@ def create_term(con, tenant, admin, mobile, start=None):
     if mobile:
         lines.append({'text': 'Nhân viên (có phiếu lương hoặc dùng app/web): %d × %s × %d tháng (%s)' % (
             mobile, vnd(p_mobile), billed, span), 'amount': mobile * p_mobile * billed})
-    if not first:
-        lines.append({'text': 'Kỳ 12 tháng: trả 10 tháng, tặng 2 tháng', 'amount': 0})
     # Ghi kỳ trước rồi mới tính dùng vượt: tháng nằm trong kỳ mới được tính theo số đã mua.
     pid = con.execute('INSERT INTO periods(tenant, start, end, admin, mobile) VALUES (?,?,?,?,?)',
                       (tenant, start.isoformat(), end.isoformat(), admin, mobile)).lastrowid

@@ -221,11 +221,21 @@ def period_on(con, tenant, day):
                        (tenant, day.isoformat(), day.isoformat())).fetchone()
 
 
-def allowed_for_month(con, tenant, month):
-    """Số được dùng trong tháng = miễn phí + đã mua của kỳ phủ ngày 1 tháng đó."""
+def free_allowance(admin, mobile, paid_admin=0, paid_mobile=0):
+    """Tính từ người thứ 1 (anh Đại chốt 16/12/2026): miễn phí chỉ khi công ty nằm TRỌN trong mức
+    1 quản trị VÀ 10 nhân viên, chưa mua gói. Đã mua gói hoặc vượt bất kỳ mức nào thì không trừ suất nào."""
+    if paid_admin or paid_mobile:
+        return paid_admin, paid_mobile
+    if admin <= FREE_ADMIN and mobile <= FREE_MOBILE:
+        return FREE_ADMIN, FREE_MOBILE
+    return 0, 0
+
+
+def allowed_for_month(con, tenant, month, admin_peak=0, mobile_peak=0):
+    """Số được dùng trong tháng theo kỳ phủ ngày 1 tháng đó (xem free_allowance)."""
     y, m = map(int, month.split('-'))
     p = period_on(con, tenant, dt.date(y, m, 1))
-    return FREE_ADMIN + (p['admin'] if p else 0), FREE_MOBILE + (p['mobile'] if p else 0)
+    return free_allowance(admin_peak, mobile_peak, p['admin'] if p else 0, p['mobile'] if p else 0)
 
 
 def unbilled_lines(con, tenant):
@@ -236,7 +246,7 @@ def unbilled_lines(con, tenant):
     project_on, spend_on = bool(t and t['project_enabled']), bool(t and t['spend_enabled'])
     p_spend = price(con, 'spend')
     for u in con.execute('SELECT * FROM usage WHERE tenant=? ORDER BY month', (tenant,)):
-        aa, am = allowed_for_month(con, tenant, u['month'])
+        aa, am = allowed_for_month(con, tenant, u['month'], u['admin_peak'], u['mobile_peak'])
         over_a = max(0, u['admin_peak'] - aa) - u['admin_billed']
         over_m = max(0, u['mobile_peak'] - am) - u['mobile_billed']
         mm = '%s/%s' % (u['month'][5:], u['month'][:4])

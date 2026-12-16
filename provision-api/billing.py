@@ -15,7 +15,7 @@ cách tính đợt 2 chốt 15/12/2026, trang 1606 "Tính giá").
 - Giá niêm yết theo tháng (VND, tỷ giá cố định 26.500 đ/USD):
   795.000 đ/người quản trị, 79.500 đ/nhân viên dùng app, 53.000 đ/ứng viên dùng AI.
 - Miễn phí: 1 người quản trị + 10 nhân viên app + 10 ứng viên AI (một lần).
-- Thu theo kỳ trả trước, khách chọn (anh Đại chốt 16/12/2026): 6 tháng trả 6, hoặc 1 năm trả 10 (tặng 2 tháng).
+- Thu theo kỳ trả trước, khách chọn (anh Đại chốt 16/12/2026): Quý 3 tháng trả 3 (mặc định), 6 tháng trả 6, hoặc 1 năm trả 10 (tặng 2 tháng).
 - Dùng vượt cộng vào bản kê kỳ sau; cộng dồn quá 2.000.000 đ thì lập bản kê bổ sung.
 - Bản kê quá hạn 14 ngày → khoá mềm (workspace vẫn xem/xuất dữ liệu được).
 - Không chịu thuế GTGT.
@@ -203,9 +203,10 @@ def new_token():
 
 def register_tenant(tenant, token, email='', company='', mst=''):
     with _lock, db() as con:
-        con.execute('INSERT OR REPLACE INTO tenants(tenant, token_hash, email, company, created_at, mst, company_key) '
-                    'VALUES (?,?,?,?,?,?,?)', (tenant, _h(token), email, company, dt.datetime.now().isoformat(),
-                                               norm_mst(mst) or None, company_key(email, mst) or 'ws:' + tenant))
+        con.execute('INSERT OR REPLACE INTO tenants(tenant, token_hash, email, company, created_at, mst, company_key, '
+                    'term_months) VALUES (?,?,?,?,?,?,?,?)',
+                    (tenant, _h(token), email, company, dt.datetime.now().isoformat(),
+                     norm_mst(mst) or None, company_key(email, mst) or 'ws:' + tenant, DEFAULT_TERM))
 
 
 def _auth(con, tenant, token):
@@ -221,11 +222,21 @@ def period_on(con, tenant, day):
                        (tenant, day.isoformat(), day.isoformat())).fetchone()
 
 
-def allowed_for_month(con, tenant, month):
-    """Số được dùng trong tháng = miễn phí + đã mua của kỳ phủ ngày 1 tháng đó."""
+def free_allowance(admin, mobile, paid_admin=0, paid_mobile=0):
+    """Tính từ người thứ 1 (anh Đại chốt 16/12/2026): miễn phí chỉ khi công ty nằm TRỌN trong mức
+    1 quản trị VÀ 10 nhân viên, chưa mua gói. Đã mua gói hoặc vượt bất kỳ mức nào thì không trừ suất nào."""
+    if paid_admin or paid_mobile:
+        return paid_admin, paid_mobile
+    if admin <= FREE_ADMIN and mobile <= FREE_MOBILE:
+        return FREE_ADMIN, FREE_MOBILE
+    return 0, 0
+
+
+def allowed_for_month(con, tenant, month, admin_peak=0, mobile_peak=0):
+    """Số được dùng trong tháng theo kỳ phủ ngày 1 tháng đó (xem free_allowance)."""
     y, m = map(int, month.split('-'))
     p = period_on(con, tenant, dt.date(y, m, 1))
-    return FREE_ADMIN + (p['admin'] if p else 0), FREE_MOBILE + (p['mobile'] if p else 0)
+    return free_allowance(admin_peak, mobile_peak, p['admin'] if p else 0, p['mobile'] if p else 0)
 
 
 def unbilled_lines(con, tenant):
@@ -236,7 +247,7 @@ def unbilled_lines(con, tenant):
     project_on, spend_on = bool(t and t['project_enabled']), bool(t and t['spend_enabled'])
     p_spend = price(con, 'spend')
     for u in con.execute('SELECT * FROM usage WHERE tenant=? ORDER BY month', (tenant,)):
-        aa, am = allowed_for_month(con, tenant, u['month'])
+        aa, am = allowed_for_month(con, tenant, u['month'], u['admin_peak'], u['mobile_peak'])
         over_a = max(0, u['admin_peak'] - aa) - u['admin_billed']
         over_m = max(0, u['mobile_peak'] - am) - u['mobile_billed']
         mm = '%s/%s' % (u['month'][5:], u['month'][:4])
@@ -315,17 +326,18 @@ def add_months(d, n):
     return dt.date(d.year + y, m + 1, 1)
 
 
-TERMS = {6: 6, 12: 10}   # số tháng của kỳ → số tháng phải trả (1 năm tặng 2 tháng)
+TERMS = {3: 3, 6: 6, 12: 10}   # số tháng của kỳ → số tháng phải trả (1 năm tặng 2 tháng)
+DEFAULT_TERM = 3   # kỳ Quý là mặc định (anh Đại chốt 16/12/2026)
 
 
 def term_months(con, tenant):
-    """Kỳ khách chọn (Odoo gửi lên khi đồng bộ); mặc định 6 tháng."""
+    """Kỳ khách chọn (Odoo gửi lên khi đồng bộ); mặc định Quý (3 tháng)."""
     row = con.execute('SELECT term_months FROM tenants WHERE tenant=?', (tenant,)).fetchone()
-    return row['term_months'] if row and row['term_months'] in TERMS else 6
+    return row['term_months'] if row and row['term_months'] in TERMS else DEFAULT_TERM
 
 
 def create_term(con, tenant, admin, mobile, start=None, months=None):
-    """Lập bản kê kỳ mới theo kỳ khách chọn: 6 tháng trả 6, hoặc 12 tháng trả 10.
+    """Lập bản kê kỳ mới theo kỳ khách chọn: 3 tháng trả 3, 6 tháng trả 6, hoặc 12 tháng trả 10.
     Kỳ bắt đầu ngày 1 của tháng; cộng thêm dùng vượt + AI chưa tính."""
     if start is None:
         last = con.execute('SELECT end FROM periods WHERE tenant=? ORDER BY end DESC LIMIT 1', (tenant,)).fetchone()
@@ -370,7 +382,7 @@ def state_for(con, tenant):
     if t:
         res['project_enabled'] = bool(t['project_enabled'])
         res['spend_enabled'] = bool(t['spend_enabled'])
-        res['term_months'] = t['term_months'] if t['term_months'] in TERMS else 6
+        res['term_months'] = t['term_months'] if t['term_months'] in TERMS else DEFAULT_TERM
         for k in ('api_rate_per_key', 'api_rate_per_workspace'):
             if t[k] is not None:          # NULL = mặc định phía Odoo; 0 = tắt giới hạn
                 res[k] = t[k]
@@ -394,7 +406,7 @@ async def billing_sync(request: Request):
         if not row:
             return JSONResponse({'ok': False, 'error': 'unauthorized'}, status_code=403)
         counts = body.get('counts') or {}
-        if body.get('term_months') in (6, 12):
+        if body.get('term_months') in TERMS:
             con.execute('UPDATE tenants SET term_months=? WHERE tenant=?', (body['term_months'], tenant))
         con.execute('UPDATE tenants SET last_sync=?, admin_now=?, mobile_now=?, project_now=?, spend_now=? '
                     'WHERE tenant=?',

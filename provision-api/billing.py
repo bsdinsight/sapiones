@@ -40,9 +40,10 @@ DB_PATH = os.environ.get('BILLING_DB', os.path.join(os.path.dirname(__file__), '
 PUBLIC_BASE = os.environ.get('BILLING_PUBLIC_BASE', 'https://register.sapiones.com')
 
 # Giá khởi tạo bảng prices (lần đầu chạy). Sau đó đổi giá bằng billing_admin.py price set.
-DEFAULT_PRICES = {'admin': 662500, 'mobile': 26500, 'ai': 53000,     # anh Đại chốt 16/12/2026
-                  'project': 26500, 'spend': 26500,
-                  'credit_pack_1': 500000, 'credit_pack_2': 1000000}   # gói credit AI (anh chốt 15/12)
+DEFAULT_PRICES = {'admin': 1999000, 'mobile': 139000, 'ai': 53000,   # anh Đại chốt 16/12/2026
+                  'project': 139000, 'spend': 99000,
+                  'credit_pack_1': 500000, 'credit_pack_2': 1000000,   # gói credit AI (anh chốt 15/12)
+                  'talent_invite': 20000}   # lời mời ứng tuyển được chấp nhận, trừ credit AI (TD-3.3)
 FREE_ADMIN = int(os.environ.get('FREE_ADMIN', '1'))
 FREE_MOBILE = int(os.environ.get('FREE_MOBILE', '10'))
 FREE_AI = int(os.environ.get('FREE_AI', '10'))

@@ -55,6 +55,8 @@ CREATE TABLE IF NOT EXISTS ai_log (
   at TEXT NOT NULL, company_key TEXT, channel TEXT, candidate TEXT, purpose TEXT,
   in_tokens INTEGER, out_tokens INTEGER, http INTEGER, ms INTEGER);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS ai_ledger_charge_ref ON ai_ledger(company_key, kind, ref)
+  WHERE kind IN ('talent_invite');
 """
 _RATE = {}
 
@@ -157,7 +159,24 @@ def quota(con, key):
     row = con.execute('SELECT free_used FROM ai_quota WHERE company_key=?', (key,)).fetchone()
     used = row['free_used'] if row else 0
     return {'free_total': billing.FREE_AI, 'free_left': max(0, billing.FREE_AI - used),
-            'credit_balance': balance(con, key), 'price': billing.price(con, 'ai'), 'buy_url': buy_url(con, key)}
+            'credit_balance': balance(con, key), 'price': billing.price(con, 'ai'), 'buy_url': buy_url(con, key),
+            'invite_price': billing.price(con, 'talent_invite')}
+
+
+CHARGE_KINDS = {'talent_invite'}   # khoản trừ credit theo sự kiện (không phải lượt AI)
+
+
+def charge(con, ident, kind, ref):
+    """Trừ credit một lần cho mỗi (công ty, kind, ref). Lời mời ứng tuyển (TD-3.3): ứng viên ĐÃ chấp nhận
+    nên không chặn khi thiếu credit — vẫn ghi, số dư có thể âm, lần nạp sau bù vào (AI bị chặn tới khi dương)."""
+    key = ident['company_key']
+    row = con.execute('SELECT amount FROM ai_ledger WHERE company_key=? AND kind=? AND ref=?', (key, kind, ref)).fetchone()
+    if row:
+        return {'ok': True, 'charged': False, 'already': True, 'amount': -row['amount'], 'balance': balance(con, key)}
+    amount = billing.price(con, kind) or 0
+    con.execute('INSERT INTO ai_ledger(company_key, amount, kind, ref, channel, at) VALUES (?,?,?,?,?,?)',
+                (key, -amount, kind, ref, ident['channel'], _now()))
+    return {'ok': True, 'charged': True, 'already': False, 'amount': amount, 'balance': balance(con, key)}
 
 
 def start_interview(con, ident, cand):
@@ -298,6 +317,27 @@ def ai_quota_view(request: Request):
         if bad:
             return bad
         return dict(quota(con, ident['company_key']), ok=True)
+
+
+@router.post('/v1/ai/charge')
+async def ai_charge_view(request: Request):
+    body = await _json(request)
+    if body is None:
+        return _err(400, 'bad_request', 'JSON không hợp lệ.')
+    kind, ref = str(body.get('kind') or ''), str(body.get('ref') or '').strip()
+    if kind not in CHARGE_KINDS:
+        return _err(400, 'bad_request', 'kind không hợp lệ.')
+    if not (ref.startswith('inv-') and 5 <= len(ref) <= 80
+            and all(ch.isalnum() or ch in '-_' for ch in ref)):
+        return _err(400, 'bad_request', "ref phải dạng 'inv-<mã lời mời>' (chữ, số, - _; tối đa 80 ký tự).")
+    with billing._lock, db() as con:
+        ident, bad = identify(con, request)
+        if bad:
+            return bad
+        res = charge(con, ident, kind, ref)
+        print('AI_CHARGE key=%s kind=%s ref=%s charged=%s' % (ident['company_key'], kind, ref, res['charged']),
+              flush=True)
+        return res
 
 
 @router.post('/v1/ai/start_interview')

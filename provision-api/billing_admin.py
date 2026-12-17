@@ -12,7 +12,7 @@
   python3 billing_admin.py show <mã bản kê>             # xem dòng + đường dẫn gửi khách
   python3 billing_admin.py enroll <ws>                  # cấp token cho workspace tạo trước khi có tính tiền
   python3 billing_admin.py price list                   # đơn giá đang có (theo ngày hiệu lực)
-  python3 billing_admin.py price set <khoá> <đ> [từ YYYY-MM-DD]   # khoá: admin | mobile | ai | project | spend
+  python3 billing_admin.py price set <khoá> <đ> [từ YYYY-MM-DD]   # khoá: admin | mobile | ai | project | spend | talent_invite
   python3 billing_admin.py project <ws> on|off          # gói Dự án (mua thêm)
   python3 billing_admin.py spend <ws> on|off            # gói Chi phí công tác (mua thêm)
   python3 billing_admin.py api <ws> <mỗi khoá> <cả ws>  # giới hạn API lượt/phút; '-' = mặc định, 0 = tắt

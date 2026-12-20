@@ -3,8 +3,8 @@
 """Công cụ của BSD quản lý tiền workspace SaaS (chạy trên VPS, cùng thư mục provision-api).
 
   python3 billing_admin.py list                         # workspace, đang dùng, kỳ, bản kê mở
-  python3 billing_admin.py term <ws> <quản trị> <app> [3|6|12]   # lập bản kê kỳ mới: 3 tháng trả 3, 6 tháng trả 6 / 12 tháng trả 10; trống = kỳ khách chọn
-      <quản trị> <app> = số MUA, tính từ người thứ 1 (miễn phí chỉ khi ≤1 quản trị VÀ ≤10 app, khi đó không cần mua).
+  python3 billing_admin.py term <ws> <quản trị> <app> [3|6|12]   # lập bản kê kỳ mới: 3 tháng trả 3, 6 tháng giảm 5% / 12 tháng trả 10; trống = kỳ khách chọn
+      <quản trị> <app> = số MUA, tính từ người thứ 1 (miễn phí chỉ khi ≤1 quản trị và tổng ≤10 người, khi đó không cần mua).
       Vd workspace dùng 3 quản trị + 25 app → term <ws> 3 25.
   python3 billing_admin.py extra <ws>                   # lập bản kê dùng vượt + AI chưa tính (nếu có)
   python3 billing_admin.py paid <mã bản kê>             # xác nhận đã nhận chuyển khoản

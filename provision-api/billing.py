@@ -15,7 +15,7 @@ cách tính đợt 2 chốt 15/12/2026, trang 1606 "Tính giá").
 - Giá niêm yết theo tháng (VND, tỷ giá cố định 26.500 đ/USD):
   795.000 đ/người quản trị, 79.500 đ/nhân viên dùng app, 53.000 đ/ứng viên dùng AI.
 - Miễn phí: 1 người quản trị + 10 nhân viên app + 10 ứng viên AI (một lần).
-- Thu theo kỳ trả trước, khách chọn (anh Đại chốt 16/12/2026): Quý 3 tháng trả 3 (mặc định), 6 tháng trả 6, hoặc 1 năm trả 10 (tặng 2 tháng).
+- Thu theo kỳ trả trước, khách chọn (anh Đại chốt 16/12/2026): Quý 3 tháng trả 3 (mặc định), 6 tháng giảm 5%, hoặc 1 năm trả 10 (tặng 2 tháng).
 - Dùng vượt cộng vào bản kê kỳ sau; cộng dồn quá 2.000.000 đ thì lập bản kê bổ sung.
 - Bản kê quá hạn 14 ngày → khoá mềm (workspace vẫn xem/xuất dữ liệu được).
 - Không chịu thuế GTGT.
@@ -40,11 +40,11 @@ DB_PATH = os.environ.get('BILLING_DB', os.path.join(os.path.dirname(__file__), '
 PUBLIC_BASE = os.environ.get('BILLING_PUBLIC_BASE', 'https://register.sapiones.com')
 
 # Giá khởi tạo bảng prices (lần đầu chạy). Sau đó đổi giá bằng billing_admin.py price set.
-DEFAULT_PRICES = {'admin': 662500, 'mobile': 26500, 'ai': 53000,     # anh Đại chốt 16/12/2026
-                  'project': 26500, 'spend': 26500,
+DEFAULT_PRICES = {'admin': 1399000, 'mobile': 79000, 'ai': 53000,    # bảng giá v7, anh Đại duyệt 20/12/2026
+                  'project': 79000, 'spend': 59000,
                   'credit_pack_1': 500000, 'credit_pack_2': 1000000}   # gói credit AI (anh chốt 15/12)
 FREE_ADMIN = int(os.environ.get('FREE_ADMIN', '1'))
-FREE_MOBILE = int(os.environ.get('FREE_MOBILE', '10'))
+FREE_TOTAL = int(os.environ.get('FREE_TOTAL', '10'))   # v7: tổng người miễn phí, kể cả quản trị
 FREE_AI = int(os.environ.get('FREE_AI', '10'))
 EXTRA_THRESHOLD = int(os.environ.get('BILLING_EXTRA_THRESHOLD', '2000000'))
 LOCK_AFTER_DAYS = int(os.environ.get('BILLING_LOCK_AFTER_DAYS', '14'))
@@ -223,12 +223,13 @@ def period_on(con, tenant, day):
 
 
 def free_allowance(admin, mobile, paid_admin=0, paid_mobile=0):
-    """Tính từ người thứ 1 (anh Đại chốt 16/12/2026): miễn phí chỉ khi công ty nằm TRỌN trong mức
-    1 quản trị VÀ 10 nhân viên, chưa mua gói. Đã mua gói hoặc vượt bất kỳ mức nào thì không trừ suất nào."""
+    """Tính từ người thứ 1: miễn phí chỉ khi chưa mua gói và nằm TRỌN trong mức miễn phí — bảng giá v7
+    (anh Đại duyệt 20/12/2026): tổng tối đa 10 người KỂ CẢ quản trị, trong đó tối đa 1 quản trị.
+    Đã mua gói hoặc vượt một trong hai mức thì không trừ suất nào."""
     if paid_admin or paid_mobile:
         return paid_admin, paid_mobile
-    if admin <= FREE_ADMIN and mobile <= FREE_MOBILE:
-        return FREE_ADMIN, FREE_MOBILE
+    if admin <= FREE_ADMIN and admin + mobile <= FREE_TOTAL:
+        return FREE_ADMIN, FREE_TOTAL - min(admin, FREE_ADMIN)
     return 0, 0
 
 
@@ -327,6 +328,7 @@ def add_months(d, n):
 
 
 TERMS = {3: 3, 6: 6, 12: 10}   # số tháng của kỳ → số tháng phải trả (1 năm tặng 2 tháng)
+TERM_DISCOUNT = {6: 5}         # % giảm trên tiền kỳ (v7: kỳ 6 tháng giảm 5%)
 DEFAULT_TERM = 3   # kỳ Quý là mặc định (anh Đại chốt 16/12/2026)
 
 
@@ -337,7 +339,7 @@ def term_months(con, tenant):
 
 
 def create_term(con, tenant, admin, mobile, start=None, months=None):
-    """Lập bản kê kỳ mới theo kỳ khách chọn: 3 tháng trả 3, 6 tháng trả 6, hoặc 12 tháng trả 10.
+    """Lập bản kê kỳ mới theo kỳ khách chọn: 3 tháng trả 3, 6 tháng trả 6 giảm 5%, hoặc 12 tháng trả 10.
     Kỳ bắt đầu ngày 1 của tháng; cộng thêm dùng vượt + AI chưa tính."""
     if start is None:
         last = con.execute('SELECT end FROM periods WHERE tenant=? ORDER BY end DESC LIMIT 1', (tenant,)).fetchone()
@@ -355,6 +357,11 @@ def create_term(con, tenant, admin, mobile, start=None, months=None):
     if mobile:
         lines.append({'text': 'Nhân viên (có phiếu lương hoặc dùng app/web): %d × %s × %d tháng (%s)' % (
             mobile, vnd(p_mobile), billed, span), 'amount': mobile * p_mobile * billed})
+    pct = TERM_DISCOUNT.get(months, 0)
+    if pct:
+        seats = sum(l['amount'] for l in lines)
+        if seats:
+            lines.append({'text': 'Kỳ %d tháng: giảm %d%%' % (months, pct), 'amount': -((seats * pct + 50) // 100)})
     if billed < months:
         lines.append({'text': 'Kỳ 1 năm: trả %d tháng, tặng %d tháng' % (billed, months - billed), 'amount': 0})
     # Ghi kỳ trước rồi mới tính dùng vượt: tháng nằm trong kỳ mới được tính theo số đã mua.

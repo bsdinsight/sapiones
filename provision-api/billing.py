@@ -350,7 +350,10 @@ def create_term(con, tenant, admin, mobile, start=None, months=None):
     end = add_months(start, months) - dt.timedelta(days=1)
     span = '%s – %s' % (start.strftime('%d/%m/%Y'), end.strftime('%d/%m/%Y'))
     lines = []
-    p_admin, p_mobile = price(con, 'admin', start), price(con, 'mobile', start)
+    # Giá theo ngày mua: kỳ lùi về ngày 1 của tháng vẫn tính giá đang công bố hôm nay;
+    # gia hạn lập trước cho kỳ bắt đầu sau hôm nay thì tính giá hiệu lực tại ngày bắt đầu.
+    on = max(start, today())
+    p_admin, p_mobile = price(con, 'admin', on), price(con, 'mobile', on)
     if admin:
         lines.append({'text': 'Người quản trị: %d × %s × %d tháng (%s)' % (admin, vnd(p_admin), billed, span),
                       'amount': admin * p_admin * billed})

@@ -3,16 +3,18 @@
 """Công cụ của BSD quản lý tiền workspace SaaS (chạy trên VPS, cùng thư mục provision-api).
 
   python3 billing_admin.py list                         # workspace, đang dùng, kỳ, bản kê mở
-  python3 billing_admin.py term <ws> <quản trị> <app> [3|6|12]   # lập bản kê kỳ mới: 3 tháng trả 3, 6 tháng giảm 5% / 12 tháng trả 10; trống = kỳ khách chọn
+  python3 billing_admin.py term <ws> <quản trị> <app> [3|6|12] [slip=<số>]   # lập bản kê kỳ mới: 3 tháng trả 3, 6 tháng giảm 5% / 12 tháng trả 10; trống = kỳ khách chọn
       <quản trị> <app> = số MUA, tính từ người thứ 1 (miễn phí chỉ khi ≤1 quản trị và tổng ≤10 người, khi đó không cần mua).
       Vd workspace dùng 3 quản trị + 25 app → term <ws> 3 25.
+      slip = số người CHỈ nhận phiếu lương, không dùng app/web (giá theo bậc). Vd term <ws> 1 300 6 slip=700.
+  python3 billing_admin.py slip-price <ws> <đ>|-        # Enterprise: giá riêng mỗi người chỉ nhận phiếu lương; '-' = theo bậc
   python3 billing_admin.py extra <ws>                   # lập bản kê dùng vượt + AI chưa tính (nếu có)
   python3 billing_admin.py paid <mã bản kê>             # xác nhận đã nhận chuyển khoản
   python3 billing_admin.py void <mã bản kê>             # huỷ bản kê lập nhầm
   python3 billing_admin.py show <mã bản kê>             # xem dòng + đường dẫn gửi khách
   python3 billing_admin.py enroll <ws>                  # cấp token cho workspace tạo trước khi có tính tiền
   python3 billing_admin.py price list                   # đơn giá đang có (theo ngày hiệu lực)
-  python3 billing_admin.py price set <khoá> <đ> [từ YYYY-MM-DD]   # khoá: admin | mobile | ai | project | spend
+  python3 billing_admin.py price set <khoá> <đ> [từ YYYY-MM-DD]   # khoá: admin | mobile | ai | project | spend | slip_1..slip_4
   python3 billing_admin.py project <ws> on|off          # gói Dự án (mua thêm)
   python3 billing_admin.py spend <ws> on|off            # gói Chi phí công tác (mua thêm)
   python3 billing_admin.py api <ws> <mỗi khoá> <cả ws>  # giới hạn API lượt/phút; '-' = mặc định, 0 = tắt
@@ -45,7 +47,7 @@ def cmd_list(con):
         _, unbilled, _ = billing.unbilled_lines(con, t['tenant'])
         print('%-24s dùng %2d QT/%3d app | kỳ %s | chưa tính %s | mở: %s | sync %s' % (
             t['tenant'], t['admin_now'], t['mobile_now'],
-            ('%s→%s %dQT/%dapp' % (p['start'], p['end'], p['admin'], p['mobile'])) if p else 'miễn phí',
+            ('%s→%s %dQT/%dapp/%dphiếu' % (p['start'], p['end'], p['admin'], p['mobile'], p['slip'] or 0)) if p else 'miễn phí',
             billing.vnd(unbilled), ', '.join('%s %s hạn %s' % (s['ref'], billing.vnd(s['amount']), s['due'])
                                              for s in st) or '—', (t['last_sync'] or '—')[:16]))
 
@@ -96,11 +98,16 @@ def main():
     with billing._lock, billing.db() as con:
         if c == 'list':
             cmd_list(con)
-        elif c == 'term' and len(args) in (3, 4):
+        elif c == 'term' and len([a for a in args if not a.startswith('slip=')]) in (3, 4):
+            slip = sum(int(a[5:]) for a in args if a.startswith('slip='))
+            args = [a for a in args if not a.startswith('slip=')]
             if not con.execute('SELECT 1 FROM tenants WHERE tenant=?', (args[0],)).fetchone():
                 sys.exit('Workspace %s chưa đăng ký tính tiền (chạy enroll trước).' % args[0])
             ref = billing.create_term(con, args[0], int(args[1]), int(args[2]),
-                                     months=int(args[3]) if len(args) == 4 else None)
+                                     months=int(args[3]) if len(args) == 4 else None, slip=slip)
+            if slip > billing.SLIP_ENTERPRISE:
+                print('LƯU Ý: trên %d người chỉ nhận phiếu lương là Enterprise; kiểm tra giá riêng (slip-price).'
+                      % billing.SLIP_ENTERPRISE)
             show(con, ref)
         elif c == 'extra' and len(args) == 1:
             lines, amount, upd = billing.unbilled_lines(con, args[0])
@@ -151,6 +158,11 @@ def main():
             label = 'Dự án' if c == 'project' else 'Chi phí công tác'
             print(('Gói %s %s: %s. Workspace nhận ở lần đồng bộ tới.' % (label, args[0], args[1])) if n
                   else 'Không có workspace %s.' % args[0])
+        elif c == 'slip-price' and len(args) == 2:
+            v = None if args[1] == '-' else int(args[1])
+            n = con.execute('UPDATE tenants SET slip_price=? WHERE tenant=?', (v, args[0])).rowcount
+            print('Giá người chỉ nhận phiếu lương %s: %s (bản kê đã lập không đổi).' % (
+                args[0], 'theo bậc' if v is None else billing.vnd(v)) if n else 'Không có workspace %s.' % args[0])
         elif c == 'api' and len(args) == 3:
             v = [None if a == '-' else int(a) for a in args[1:]]
             n = con.execute('UPDATE tenants SET api_rate_per_key=?, api_rate_per_workspace=? WHERE tenant=?',

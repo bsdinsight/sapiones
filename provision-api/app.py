@@ -28,6 +28,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from log_an_toan import che_email, ma_loi
+
 # ── Config (env) ──────────────────────────────────────────────────────────
 REPO_DIR = os.environ.get('SAPIONES_REPO', '/root/sapiones')
 SMTP_HOST = os.environ.get('SMTP_HOST', '')
@@ -247,8 +249,7 @@ def _deliver(msg):
             print("MAIL_SENT via=m365", flush=True)
             return
         except Exception as e:
-            detail = e.read().decode()[:300] if hasattr(e, 'read') else ''
-            print("MAIL_M365_FAILED (dự phòng SMTP):", repr(e), detail, flush=True)
+            print("MAIL_M365_FAILED (dự phòng SMTP):", ma_loi(e), flush=True)
     _send_smtp(msg)
     print("MAIL_SENT via=smtp", flush=True)
 
@@ -415,7 +416,7 @@ def register_start(body: StartIn, request: Request):
     try:
         _send_code(email, body.name, code)
     except Exception as e:
-        print("MAIL_FAILED:", repr(e), flush=True)
+        print("MAIL_FAILED:", ma_loi(e), flush=True)
         _REQ.pop(rid, None)
         return _err(502, 'mail_failed', 'Không gửi được email xác nhận. Thử lại sau.')
     return {'ok': True, 'request_id': rid, 'expires_in': CODE_TTL}
@@ -464,11 +465,11 @@ def register_verify(body: VerifyIn):
                 continue
             print("PROVISION_FAILED rc=%s\nSTDOUT:\n%s\nSTDERR:\n%s" % (
                 e.returncode,
-                (e.stdout or b'').decode('utf-8', 'replace')[-3000:],
-                (e.stderr or b'').decode('utf-8', 'replace')[-3000:]), flush=True)
+                che_email((e.stdout or b'').decode('utf-8', 'replace'))[-3000:],
+                che_email((e.stderr or b'').decode('utf-8', 'replace'))[-3000:]), flush=True)
             return _err(500, 'provision_failed', 'Lỗi tạo tài khoản, vui lòng liên hệ hỗ trợ.')
         except Exception as e:
-            print("PROVISION_ERROR:", repr(e), flush=True)
+            print("PROVISION_ERROR:", ma_loi(e), flush=True)   # repr của TimeoutExpired chứa email, SĐT
             return _err(500, 'provision_failed', 'Lỗi tạo tài khoản, vui lòng liên hệ hỗ trợ.')
     if not tid:
         return _err(409, 'subdomain_taken',
@@ -483,7 +484,7 @@ def register_verify(body: VerifyIn):
     try:
         _send_welcome(r['email'], r['name'], r['company'], url)
     except Exception as e:
-        print("WELCOME_MAIL_FAILED:", repr(e), flush=True)  # tenant đã tạo — không chặn
+        print("WELCOME_MAIL_FAILED:", ma_loi(e), flush=True)  # tenant đã tạo — không chặn
     _REQ.pop(body.request_id, None)
     return {'ok': True, 'tenant_id': tid, 'url': url, 'dns_ok': dns_ok}
 

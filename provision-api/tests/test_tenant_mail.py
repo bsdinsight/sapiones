@@ -14,6 +14,8 @@ import app  # noqa: E402
 import billing  # noqa: E402
 import tenant_mail as tm  # noqa: E402
 
+DELIVER = app._deliver     # hàm thật, trước khi test thay
+
 
 class TestTenantMail(unittest.TestCase):
     def setUp(self):

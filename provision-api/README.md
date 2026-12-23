@@ -11,6 +11,7 @@ chạy được: xác thực email → clone DB template → tạo DNS Cloudflar
   `/v1/reset/start|verify` cũ trả 410.
 - `POST /v1/workspace/find` `{email}` → gửi về email đó danh sách địa chỉ workspace đã đăng ký; luôn trả lời giống nhau
   (`find_workspace.py`). Workspace không có email đăng ký: `python3 find_workspace.py contact <ws>`.
+- `GET /v1/mail/status` → `{ok}`: máy chủ thư có đăng nhập được không, kết quả dùng lại 30 giây.
 - `GET /v1/health`
 
 ## Cài trên VPS
@@ -44,6 +45,10 @@ có `TRUSTED_PROXY_OK`. Hai dòng này chỉ in khi trạng thái đổi.
 ## Hạn mức thư tài khoản
 Số thư trong ngày ghi ở `billing.db` (không ghi email), khởi động lại dịch vụ không mất. Mức theo giờ của từng email giữ
 trong bộ nhớ, khởi động lại thì về 0. Xem, đặt riêng, ngừng gửi: `python3 tenant_mail.py list | cap | lock | unlock`.
+
+Gửi hỏng (502): chắc chắn thư chưa đi thì trả lại lượt giờ và lượt ngày; không rõ (hết giờ chờ) thì vẫn tính. Sau đó giãn
+cách 30 giây với email đó, 10 giây với mọi thư nếu máy chủ thư hỏng. Thư bị từ chối riêng lẻ: trả lại tối đa 20 lượt mỗi
+workspace mỗi giờ.
 
 ## Log khi tạo workspace lỗi
 `PROVISION_FAILED ws=… rc=… step=… error=…`: `step` là bước **vừa bắt đầu** khi lỗi xảy ra (`tao_db`, `hau_xu_ly`,

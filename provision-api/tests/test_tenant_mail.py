@@ -40,6 +40,7 @@ class TestTenantMail(unittest.TestCase):
 
     def xoa_dem(self):
         tm._LIMIT.data.clear()
+        tm._WAIT.clear()
         with billing.db() as con:
             con.executescript(tm.SCHEMA)
             con.execute('DELETE FROM mail_sent')

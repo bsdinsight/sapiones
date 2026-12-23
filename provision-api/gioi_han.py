@@ -97,7 +97,7 @@ class GioiHan:
     def ok(self, *rules):
         return self.hit(*rules) is None
 
-    def hit(self, *rules):
+    def hit(self, *rules, luot=None):
         """rules: (khoá, số lần, giây), kiểm lần lượt. Trả khoá đầu tiên đã hết lượt (không ghi gì), None khi còn lượt."""
         now = time.time()
         with self.lock:
@@ -111,4 +111,16 @@ class GioiHan:
                 for k in [k for k, v in self.data.items() if now - v[-1][0] >= v[-1][1]]:
                     del self.data[k]
             self.data.update(fresh)
+            for key, limit, window in rules if luot is not None else ():
+                luot.append((key, (now, window)))
             return None
+
+    def tra(self, luot):
+        """Trả lại các lượt mà hit(..., luot=[]) vừa ghi, đúng từng lượt một."""
+        with self.lock:
+            for key, dau in luot:
+                arr = self.data.get(key, [])
+                if dau in arr:
+                    arr.remove(dau)
+                if not arr:
+                    self.data.pop(key, None)

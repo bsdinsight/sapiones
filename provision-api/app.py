@@ -30,6 +30,7 @@ from pydantic import BaseModel
 
 from gioi_han import GioiHan, ip_rule
 from log_an_toan import buoc_loi, ma_loi
+from tenant_mail import chua_gui, truoc_khi_gui
 
 # ── Config (env) ──────────────────────────────────────────────────────────
 REPO_DIR = os.environ.get('SAPIONES_REPO', '/root/sapiones')
@@ -183,8 +184,8 @@ MAIL_REPLY_TO = os.environ.get('MAIL_REPLY_TO', '')
 _MS_TOKEN = {'value': None, 'exp': 0.0}
 
 
-def _ms_token() -> str:
-    if _MS_TOKEN['value'] and time.time() < _MS_TOKEN['exp'] - 60:
+def _ms_token(fresh=False, timeout=20) -> str:
+    if not fresh and _MS_TOKEN['value'] and time.time() < _MS_TOKEN['exp'] - 60:
         return _MS_TOKEN['value']
     data = urllib.parse.urlencode({
         'client_id': MS_CLIENT_ID, 'client_secret': MS_CLIENT_SECRET,
@@ -192,13 +193,15 @@ def _ms_token() -> str:
     }).encode()
     req = urllib.request.Request(
         'https://login.microsoftonline.com/%s/oauth2/v2.0/token' % MS_TENANT_ID, data=data, method='POST')
-    with urllib.request.urlopen(req, timeout=20) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         body = json.loads(resp.read().decode())
     _MS_TOKEN.update(value=body['access_token'], exp=time.time() + int(body.get('expires_in', 3600)))
     return _MS_TOKEN['value']
 
 
 def _send_graph(msg):
+    with truoc_khi_gui():
+        token = _ms_token()
     reply_to = msg['Reply-To'] or MAIL_REPLY_TO
     payload = {'message': {
         'subject': str(msg['Subject']),
@@ -210,7 +213,7 @@ def _send_graph(msg):
     req = urllib.request.Request(
         'https://graph.microsoft.com/v1.0/users/%s/sendMail' % urllib.parse.quote(MS_SENDER),
         data=json.dumps(payload).encode(), method='POST',
-        headers={'Authorization': 'Bearer %s' % _ms_token(), 'Content-Type': 'application/json'})
+        headers={'Authorization': 'Bearer %s' % token, 'Content-Type': 'application/json'})
     with urllib.request.urlopen(req, timeout=20) as resp:
         if resp.status != 202:
             raise RuntimeError('Graph sendMail HTTP %s' % resp.status)
@@ -219,23 +222,59 @@ def _send_graph(msg):
 def _send_smtp(msg):
     if MAIL_REPLY_TO and not msg['Reply-To']:
         msg['Reply-To'] = MAIL_REPLY_TO
-    ctx = ssl.create_default_context()
-    with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20) as s:
-        s.ehlo()
-        s.starttls(context=ctx)
-        s.login(SMTP_USER, SMTP_PASS)
+    with truoc_khi_gui():
+        s = _smtp_login()
+    with s:
         s.send_message(msg)
 
 
+def _smtp_login(timeout=20):
+    s = smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=timeout)
+    try:
+        s.ehlo()
+        s.starttls(context=ssl.create_default_context())
+        s.login(SMTP_USER, SMTP_PASS)
+    except BaseException:
+        s.close()
+        raise
+    return s
+
+
+def _mail_ready():
+    """Đăng nhập được vào một trong hai đường gửi thư không. Không gửi gì."""
+    if MS_TENANT_ID and MS_CLIENT_ID and MS_CLIENT_SECRET and MS_SENDER:
+        try:
+            _ms_token(fresh=True, timeout=5)
+            return True
+        except Exception as e:
+            print("MAIL_CHECK_FAILED via=m365", ma_loi(e), flush=True)
+    if not SMTP_HOST:
+        return False
+    try:
+        _smtp_login(timeout=5).close()
+        return True
+    except Exception as e:
+        print("MAIL_CHECK_FAILED via=smtp", ma_loi(e), flush=True)
+        return False
+
+
 def _deliver(msg):
+    """Lỗi ném ra có thuộc tính chua_gui (xem tenant_mail.chua_gui), tính trên cả hai đường gửi."""
+    m365 = 'may_chu'
     if MS_TENANT_ID and MS_CLIENT_ID and MS_CLIENT_SECRET and MS_SENDER:
         try:
             _send_graph(msg)
             print("MAIL_SENT via=m365", flush=True)
             return
         except Exception as e:
+            m365 = chua_gui(e)
             print("MAIL_M365_FAILED (dự phòng SMTP):", ma_loi(e), flush=True)
-    _send_smtp(msg)
+    try:
+        _send_smtp(msg)
+    except Exception as e:
+        smtp = chua_gui(e)
+        e.chua_gui = smtp and m365 and ('may_chu' if smtp == m365 == 'may_chu' else 'thu')
+        raise
     print("MAIL_SENT via=smtp", flush=True)
 
 
@@ -482,5 +521,6 @@ def _send_tenant_mail(to: str, subject: str, text: str):
 
 
 tenant_mail.send_mail = _send_tenant_mail
+tenant_mail.mail_ready = lambda: _mail_ready()
 tenant_mail.base_domain = BASE_DOMAIN
 find_workspace.workspace_exists = _tenant_db_exists

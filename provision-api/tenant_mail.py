@@ -9,6 +9,11 @@ Workspace mới không có máy chủ thư, nên gọi về đây (module sapion
            invite   link tạo mật khẩu cho người được mời        (link_token)
            relink   link đặt lại do quản trị viên gửi từ hồ sơ  (link_token)
 
+  GET /v1/mail/status → {ok}: máy chủ thư có đăng nhập được không (tự kiểm, không dựa vào các lượt gửi).
+
+Gửi chắc chắn không đi (502) thì trả lại lượt; không rõ thư đã đi chưa thì vẫn tính. Sau lỗi chắc chắn, giãn cách ngắn
+rồi mới thử gửi tiếp; trong lúc đó trả 502 ngay và không tính lượt.
+
 Nội dung thư cố định và máy chủ tự ghép địa chỉ https://<tenant>.<miền>, nên không dùng để gửi nội dung tuỳ ý được.
 Workspace tự sinh, tự kiểm mã; ở đây không lưu, không ghi mã vào log. Xác thực bằng token của workspace: token gửi thư
 riêng (bảng mail_tokens) hoặc token tính tiền (billing.py).
@@ -22,12 +27,18 @@ Hạn mức ngày mỗi loại thư: workspace dùng thử TRIAL_CAPS; workspace
 đang hoạt động, không quá trần cứng ở LIMITS. Số thư trong ngày ghi ở billing.db nên khởi động lại không mất.
 """
 import base64
+import contextlib
 import json
 import os
 import re
+import smtplib
+import socket
+import ssl
 import subprocess
 import sys
+import threading
 import time
+import urllib.error
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
@@ -65,7 +76,52 @@ SCHEMA = ('CREATE TABLE IF NOT EXISTS mail_tokens (tenant TEXT PRIMARY KEY, toke
 
 send_mail = None           # app.py gán: send_mail(to, tiêu đề, nội dung)
 base_domain = 'sapiones.com'   # app.py gán theo BASE_DOMAIN
+mail_ready = None          # app.py gán: True khi đăng nhập được máy chủ thư
 _LIMIT = GioiHan()
+WAIT_EMAIL, WAIT_SERVER = 30, 10     # giây giãn cách sau khi gửi hỏng: cùng email / máy chủ thư hỏng (chung)
+MAX_REFUND = 20            # thư bị từ chối (không phải máy chủ hỏng): số lượt được trả lại mỗi workspace / giờ
+STATUS_TTL = 30            # giây dùng lại kết quả kiểm máy chủ thư
+_WAIT = {}                 # {khoá: hết giãn cách lúc}
+_STATUS = {'ok': True, 'until': 0.0}
+_STATUS_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def truoc_khi_gui():
+    """Bước trước khi giao thư (lấy token, đăng nhập): lỗi ở đây thì chắc chắn thư chưa đi."""
+    try:
+        yield
+    except Exception as e:
+        e.chua_gui = 'may_chu'
+        raise
+
+
+def chua_gui(e):
+    """'may_chu': chắc chắn chưa gửi, do máy chủ thư; 'thu': chắc chắn chưa gửi, thư bị từ chối; '': không rõ."""
+    if hasattr(e, 'chua_gui'):
+        return e.chua_gui
+    if isinstance(e, urllib.error.HTTPError):
+        if e.code in (401, 403, 429, 503):
+            return 'may_chu'
+        return 'thu' if 400 <= e.code < 500 and e.code != 408 else ''
+    if isinstance(e, urllib.error.URLError):
+        e = e.reason
+    if isinstance(e, (socket.gaierror, ConnectionRefusedError, ssl.SSLCertVerificationError)):
+        return 'may_chu'
+    return 'thu' if isinstance(e, (smtplib.SMTPRecipientsRefused, smtplib.SMTPSenderRefused, smtplib.SMTPDataError)) else ''
+
+
+def waiting(*keys):
+    now = time.time()
+    return any(_WAIT.get(k, 0) > now for k in keys)
+
+
+def wait(key, seconds):
+    now = time.time()
+    if len(_WAIT) > GioiHan.MAX_KEYS:
+        for k in [k for k, t in list(_WAIT.items()) if t <= now]:
+            _WAIT.pop(k, None)
+    _WAIT[key] = now + seconds
 
 
 def _err(code, error):
@@ -102,8 +158,9 @@ def policy(tenant):
     return bool(row and row['locked']), trial, caps
 
 
-def reserve(tenant, kind, email, trial, cap):
-    """None khi được gửi (đã trừ lượt), không thì mã lỗi. Lượt bị từ chối ở bất kỳ mức nào không trừ vào mức nào."""
+def reserve(tenant, kind, email, trial, cap, luot=None):
+    """None khi được gửi (đã trừ lượt), không thì mã lỗi. Lượt bị từ chối ở bất kỳ mức nào không trừ vào mức nào.
+    luot: list nhận các lượt vừa ghi, để refund() trả lại."""
     now = time.time()
     rules = [('e:%s:%s:%s' % (kind, tenant, email), LIMITS[kind][0], 3600)]
     if trial:      # chỉ đếm và chặn workspace dùng thử: không làm công ty khác mất thư
@@ -115,9 +172,18 @@ def reserve(tenant, kind, email, trial, cap):
         if con.execute('SELECT count(*) FROM mail_sent WHERE tenant=? AND kind IN (%s)' % ','.join('?' * len(kinds)),
                        (tenant, *kinds)).fetchone()[0] >= cap:
             return 'tenant_limited'
-        if not _LIMIT.ok(*rules):
+        if _LIMIT.hit(*rules, luot=luot) is not None:
             return 'rate_limited'
-        con.execute('INSERT INTO mail_sent VALUES (?,?,?)', (tenant, kind, now))
+        row = con.execute('INSERT INTO mail_sent VALUES (?,?,?)', (tenant, kind, now)).lastrowid
+    if luot is not None:
+        luot.append((row, tenant, kind, now))
+
+
+def refund(luot):
+    *hours, (row, tenant, kind, at) = luot
+    _LIMIT.tra(hours)
+    with billing._lock, billing.db() as con:
+        con.execute('DELETE FROM mail_sent WHERE rowid=? AND tenant=? AND kind=? AND at=?', (row, tenant, kind, at))
 
 
 def link_ok(kind, token):
@@ -193,16 +259,39 @@ def mail_send(body: SendIn):
     if locked:
         print('TENANT_MAIL_LOCKED tenant=%s kind=%s' % (tenant, kind), flush=True)
         return _err(403, 'locked')
-    error = reserve(tenant, kind, email, trial, caps[kind])
+    wait_key = 'e:%s:%s:%s' % (kind, tenant, email)
+    if waiting('may_chu', wait_key):
+        return _err(502, 'mail_failed')
+    luot = []
+    error = reserve(tenant, kind, email, trial, caps[kind], luot)
     if error:
         print('TENANT_MAIL_LIMITED tenant=%s kind=%s %s' % (tenant, kind, error), flush=True)
         return _err(429, error)
     try:
         send_mail(email, *compose(kind, tenant, value))
     except Exception as e:
-        print('TENANT_MAIL_FAILED tenant=%s kind=%s %s' % (tenant, kind, type(e).__name__), flush=True)
+        why = chua_gui(e)
+        if why:
+            wait(wait_key, WAIT_EMAIL)
+            if why == 'may_chu':
+                wait('may_chu', WAIT_SERVER)
+            if why == 'may_chu' or _LIMIT.ok(('h:' + tenant, MAX_REFUND, 3600)):
+                refund(luot)
+        print('TENANT_MAIL_FAILED tenant=%s kind=%s %s %s' % (tenant, kind, type(e).__name__, why or 'khong_ro'), flush=True)
         return _err(502, 'mail_failed')
     return {'ok': True}
+
+
+@router.get('/v1/mail/status')
+def mail_status():
+    """Chỉ dựa vào lần tự kiểm, KHÔNG dựa vào thư gửi hỏng: người ngoài không suy ra được email nào vừa được gửi."""
+    if time.time() >= _STATUS['until'] and _STATUS_LOCK.acquire(blocking=False):
+        try:
+            _STATUS['ok'] = bool(mail_ready())
+            _STATUS['until'] = time.time() + STATUS_TTL
+        finally:
+            _STATUS_LOCK.release()
+    return {'ok': _STATUS['ok']}
 
 
 @router.post('/v1/reset/start')

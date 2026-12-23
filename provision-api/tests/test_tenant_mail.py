@@ -19,6 +19,8 @@ import app  # noqa: E402
 import billing  # noqa: E402
 import tenant_mail as tm  # noqa: E402
 
+DELIVER = app._deliver     # hàm thật, trước khi test thay
+
 
 def link(loai='signup', values=None, het=3600, dau=b'\x01', text=None):
     """Như tools.hash_sign của Odoo 19."""
@@ -95,8 +97,11 @@ class TestTenantMail(unittest.TestCase):
             r = self.nhieu(51, kind=kind)
             self.assertEqual([x.status_code for x in r], [200] * 50 + [429], kind)
             self.assertEqual(r[-1].json()['error'], 'tenant_limited')
-        r = self.nhieu(11, kind='invite', link_token=link())
-        self.assertEqual([x.status_code for x in r], [200] * 10 + [429])
+        self.assertEqual([x.status_code for x in self.nhieu(12, kind='invite', link_token=link())], [200] * 12)
+        r = self.nhieu(9, kind='relink', link_token=link('reset'))                  # thư mời + link đặt lại: gộp 20
+        self.assertEqual([x.status_code for x in r], [200] * 8 + [429])
+        self.assertEqual(r[-1].json()['error'], 'tenant_limited')
+        self.assertEqual(self.send(kind='invite', link_token=link()).json()['error'], 'tenant_limited')
         self.assertNotIn('e:reset:congtya:n50@example.com', tm._LIMIT.data)      # bị từ chối: không tạo khoá
 
     def test_theo_nguoi_dung(self):
@@ -148,11 +153,16 @@ class TestTenantMail(unittest.TestCase):
             billing.register_tenant('cty%d' % i, 'tok-%d' % i, 'x@example.com', 'x')
         with billing.db() as con:
             con.execute('INSERT OR REPLACE INTO mail_tokens VALUES (?,?,?)', ('khachthat', billing._h('tok-kt'), 'x'))
+        billing.register_tenant('damua', 'tok-dm', 'x@example.com', 'x')
+        with billing.db() as con:
+            con.execute("INSERT INTO periods(tenant,start,end,admin,mobile) VALUES ('damua','2020-01-01','2999-01-01',1,9)")
         for kind, moi in (('reset', 5), ('app_otp', 10)):
             gui = lambda ws, tok: self.send(tenant=ws, token=tok, kind=kind).status_code
             r = [gui('cty%d' % i, 'tok-%d' % i) for i in range(5) for _j in range(moi)]
             self.assertEqual(r.count(200), tm.TRIAL_EMAIL_ALL, kind)
-            self.assertEqual([gui('khachthat', 'tok-kt') for _i in range(moi + 1)], [200] * moi + [429], kind)
+            for ws, tok in (('khachthat', 'tok-kt'), ('damua', 'tok-dm')):
+                self.assertEqual([gui(ws, tok) for _i in range(moi + 1)], [200] * moi + [429], (kind, ws))
+            self.assertEqual(gui('congtya', 'tok-a'), 429)                         # nạn nhân cũng đang dùng thử: chung trần
         self.xoa_dem()                                                             # chiều ngược lại
         for _i in range(5):
             self.send(tenant='khachthat', token='tok-kt')

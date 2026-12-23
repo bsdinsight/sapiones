@@ -46,7 +46,8 @@ LIMITS = {
     'relink': (3, 1, 200),
 }
 MIN_CAP = 50               # mức thấp nhất / ngày của workspace đã mua hoặc do BSD cấp token
-TRIAL_CAPS = {'reset': 50, 'app_otp': 50, 'invite': 10, 'relink': 10}   # workspace dùng thử, mỗi ngày
+TRIAL_CAPS = {'reset': 50, 'app_otp': 50, 'invite': 20, 'relink': 20}   # workspace dùng thử, mỗi ngày
+TRIAL_SHARED = ('invite', 'relink')      # workspace dùng thử: hai loại này tính gộp vào một hạn mức
 MAX_CAP = 2000             # trần khi đặt riêng bằng lệnh cap
 LINK_MAX_DAYS = 60
 TRIAL_EMAIL_ALL = 10       # một email nhận từ mọi workspace dùng thử cộng lại, mỗi loại / giờ
@@ -110,7 +111,9 @@ def reserve(tenant, kind, email, trial, cap):
     with billing._lock, billing.db() as con:
         con.executescript(SCHEMA)
         con.execute('DELETE FROM mail_sent WHERE at<?', (now - 86400,))
-        if con.execute('SELECT count(*) FROM mail_sent WHERE tenant=? AND kind=?', (tenant, kind)).fetchone()[0] >= cap:
+        kinds = TRIAL_SHARED if trial and kind in TRIAL_SHARED else (kind,)
+        if con.execute('SELECT count(*) FROM mail_sent WHERE tenant=? AND kind IN (%s)' % ','.join('?' * len(kinds)),
+                       (tenant, *kinds)).fetchone()[0] >= cap:
             return 'tenant_limited'
         if not _LIMIT.ok(*rules):
             return 'rate_limited'

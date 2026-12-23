@@ -20,6 +20,7 @@ from pydantic import BaseModel
 
 import billing
 from gioi_han import GioiHan, ip_rule
+from log_an_toan import ma_loi
 
 router = APIRouter()
 
@@ -147,7 +148,7 @@ def connect_start(body: StartIn, request: Request):
     try:
         send_code(email, (body.name or '').strip(), code)
     except Exception as e:
-        print('CONNECT_MAIL_FAILED:', repr(e), flush=True)
+        print('CONNECT_MAIL_FAILED:', ma_loi(e), flush=True)
         _REQ.pop(rid, None)
         return _err(502, 'mail_failed', 'Không gửi được email xác nhận. Thử lại sau.')
     return {'ok': True, 'request_id': rid, 'expires_in': CODE_TTL}

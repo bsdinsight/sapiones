@@ -39,6 +39,14 @@ cloudflared chạy ngoài Docker thì đặt `TRUSTED_PROXIES` (IP hoặc dải)
 chưa tìm được cloudflared: giới hạn theo IP tạm bỏ, giới hạn theo email và giới hạn chung vẫn áp dụng. Tìm lại được thì log
 có `TRUSTED_PROXY_OK`. Hai dòng này chỉ in khi trạng thái đổi.
 
+## Hạn mức thư tài khoản
+Số thư trong ngày ghi ở `billing.db` (không ghi email), khởi động lại dịch vụ không mất. Mức theo giờ của từng email giữ
+trong bộ nhớ, khởi động lại thì về 0. Xem, đặt riêng, ngừng gửi: `python3 tenant_mail.py list | cap | lock | unlock`.
+
+## Log khi tạo workspace lỗi
+`PROVISION_FAILED ws=… rc=… step=… error=…`: `step` là bước **vừa bắt đầu** khi lỗi xảy ra (`tao_db`, `hau_xu_ly`,
+`dat_cong_ty`, `dat_chu`, `license`, `goi_dich_vu`, `hoan_tat`). Log không ghi nội dung lỗi và thông tin khách.
+
 ## Cloudflare
 - Tunnel **ingress** thêm route `register.sapiones.com → http://<BIND_HOST>:8088` (api chạy trên host)
   và route `*.sapiones.com → http://odoo:8069` (wildcard ingress — mọi gói đều dùng được).

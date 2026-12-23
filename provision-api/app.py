@@ -29,6 +29,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from gioi_han import GioiHan, ip_rule
+from log_an_toan import buoc_loi, ma_loi
 
 # ── Config (env) ──────────────────────────────────────────────────────────
 REPO_DIR = os.environ.get('SAPIONES_REPO', '/root/sapiones')
@@ -228,13 +229,12 @@ def _deliver(msg):
     if MS_TENANT_ID and MS_CLIENT_ID and MS_CLIENT_SECRET and MS_SENDER:
         try:
             _send_graph(msg)
-            print("MAIL_SENT via=m365 to=%s" % msg['To'], flush=True)
+            print("MAIL_SENT via=m365", flush=True)
             return
         except Exception as e:
-            detail = e.read().decode()[:300] if hasattr(e, 'read') else ''
-            print("MAIL_M365_FAILED (dự phòng SMTP):", repr(e), detail, flush=True)
+            print("MAIL_M365_FAILED (dự phòng SMTP):", ma_loi(e), flush=True)
     _send_smtp(msg)
-    print("MAIL_SENT via=smtp to=%s" % msg['To'], flush=True)
+    print("MAIL_SENT via=smtp", flush=True)
 
 
 def _send_code(to: str, name: str, code: str):
@@ -398,7 +398,7 @@ def register_start(body: StartIn, request: Request):
     try:
         _send_code(email, body.name, code)
     except Exception as e:
-        print("MAIL_FAILED:", repr(e), flush=True)
+        print("MAIL_FAILED:", ma_loi(e), flush=True)
         _REQ.pop(rid, None)
         return _err(502, 'mail_failed', 'Không gửi được email xác nhận. Thử lại sau.')
     return {'ok': True, 'request_id': rid, 'expires_in': CODE_TTL}
@@ -431,6 +431,7 @@ def register_verify(body: VerifyIn):
         return _err(400, 'subdomain_required', 'Thiếu tên workspace, vui lòng đăng ký lại.')
     cands = [c for c in [base_slug] + ['%s-%d' % (base_slug, n) for n in range(2, 7)]
              if _TENANT_ID_RE.match(c)]
+    known = [r['email'], r['company'], r['name'], r.get('phone', ''), body.password]   # không được ra log
     tid = None
     for cand in cands:
         try:
@@ -445,13 +446,10 @@ def register_verify(body: VerifyIn):
             if e.returncode == 2:   # slug trùng → thử hậu tố kế
                 print("PROVISION_RETRY: id %s đã tồn tại" % cand, flush=True)
                 continue
-            print("PROVISION_FAILED rc=%s\nSTDOUT:\n%s\nSTDERR:\n%s" % (
-                e.returncode,
-                (e.stdout or b'').decode('utf-8', 'replace')[-3000:],
-                (e.stderr or b'').decode('utf-8', 'replace')[-3000:]), flush=True)
+            print("PROVISION_FAILED ws=%s %s" % (cand, buoc_loi(e, known)), flush=True)
             return _err(500, 'provision_failed', 'Lỗi tạo tài khoản, vui lòng liên hệ hỗ trợ.')
         except Exception as e:
-            print("PROVISION_ERROR:", repr(e), flush=True)
+            print("PROVISION_ERROR ws=%s %s" % (cand, buoc_loi(e, known)), flush=True)
             return _err(500, 'provision_failed', 'Lỗi tạo tài khoản, vui lòng liên hệ hỗ trợ.')
     if not tid:
         return _err(409, 'subdomain_taken',
@@ -460,13 +458,13 @@ def register_verify(body: VerifyIn):
     try:
         billing.register_tenant(tid, billing_token, r['email'], r['company'], r.get('mst', ''))
     except Exception as e:
-        print("BILLING_REGISTER_FAILED:", tid, repr(e), flush=True)  # không chặn; billing_admin.py enroll sau
+        print("BILLING_REGISTER_FAILED:", tid, ma_loi(e), flush=True)  # không chặn; billing_admin.py enroll sau
     dns_ok = _create_tenant_dns(tid)
     url = 'https://%s.%s' % (tid, BASE_DOMAIN)
     try:
         _send_welcome(r['email'], r['name'], r['company'], url)
     except Exception as e:
-        print("WELCOME_MAIL_FAILED:", repr(e), flush=True)  # tenant đã tạo — không chặn
+        print("WELCOME_MAIL_FAILED:", ma_loi(e), flush=True)  # tenant đã tạo — không chặn
     _REQ.pop(body.request_id, None)
     return {'ok': True, 'tenant_id': tid, 'url': url, 'dns_ok': dns_ok}
 

@@ -19,15 +19,15 @@ def req(peer, cf=None):
 
 class TestGioiHan(unittest.TestCase):
     def setUp(self):
-        g._found.update(ips=frozenset(), at=None)
+        g._found.update(ips=frozenset(), at=None, ok=None)
 
     def test_chi_tin_cloudflared(self):
         with patch.object(g, 'TRUSTED', [ipaddress.ip_network('172.18.0.5/32')]):
             self.assertEqual(g.client_ip(req('172.18.0.5', '203.0.113.7')), '203.0.113.7')
             self.assertEqual(g.client_ip(req('172.18.0.6', '203.0.113.7')), '172.18.0.6')
-            self.assertEqual(g.client_ip(req('198.51.100.1', '203.0.113.7')), '198.51.100.1')
-            self.assertEqual(g.client_ip(req('172.18.0.5', 'linh tinh')), '172.18.0.5')
-            self.assertEqual(g.client_ip(req('172.18.0.5')), '172.18.0.5')
+            self.assertEqual(g.client_ip(req('8.8.8.8', '203.0.113.7')), '8.8.8.8')
+            self.assertIsNone(g.client_ip(req('172.18.0.5', 'linh tinh')))
+            self.assertIsNone(g.client_ip(req('172.18.0.5')))
             self.assertEqual(g.client_ip(req('172.18.0.5', '2001:db8:1:2::9')), g.client_ip(req('172.18.0.5', '2001:db8:1:2:a::1')))
 
     def test_hoi_docker(self):
@@ -48,12 +48,40 @@ class TestGioiHan(unittest.TestCase):
             self.assertEqual(g.client_ip(req('172.18.0.6', '203.0.113.7')), '203.0.113.7')
 
     def test_docker_hong(self):
+        self.hong = True
+
         def run(cmd, **kw):
-            raise subprocess.TimeoutExpired(cmd, 5)
+            if self.hong:
+                raise subprocess.TimeoutExpired(cmd, 5)
+            return NS(stdout=b'172.18.0.5')
         out = io.StringIO()
         with patch.object(g, 'TRUSTED', []), patch.object(g.subprocess, 'run', run), contextlib.redirect_stdout(out):
-            self.assertEqual(g.client_ip(req('172.18.0.5', '203.0.113.7')), '172.18.0.5')
-        self.assertIn('TRUSTED_PROXY_NONE', out.getvalue())
+            for _i in range(4):
+                g._found['at'] = None
+                self.assertEqual(g.ip_rule(req('172.18.0.5', '203.0.113.7'), 'ip', 20, 60), [])
+            self.assertEqual(g.client_ip(req('8.8.8.8', '203.0.113.7')), '8.8.8.8')
+            h = g.GioiHan()       # 40 khách khác nhau vẫn vào được, mỗi email vẫn có giới hạn
+            self.assertTrue(all(h.ok(*g.ip_rule(req('172.18.0.5'), 'ip', 20, 60), ('e%d' % i, 1, 60)) for i in range(40)))
+            self.assertFalse(h.ok(*g.ip_rule(req('172.18.0.5'), 'ip', 20, 60), ('e1', 1, 60)))
+            self.hong, g._found['at'] = False, None
+            self.assertEqual(g.client_ip(req('172.18.0.5', '203.0.113.7')), '203.0.113.7')
+        self.assertEqual((out.getvalue().count('TRUSTED_PROXY_NONE'), out.getvalue().count('TRUSTED_PROXY_OK')), (1, 1))
+
+    def test_khong_cho_docker(self):
+        vao, ra = threading.Event(), threading.Event()
+
+        def run(cmd, **kw):
+            vao.set()
+            ra.wait(10)
+            return NS(stdout=b'172.18.0.5')
+        with patch.object(g, 'TRUSTED', []), patch.object(g.subprocess, 'run', run), contextlib.redirect_stdout(io.StringIO()):
+            t = threading.Thread(target=g.client_ip, args=(req('172.18.0.5', '203.0.113.7'),))
+            t.start()
+            self.assertTrue(vao.wait(5))
+            self.assertIsNone(g.client_ip(req('172.18.0.5', '203.0.113.8')))      # trả lời ngay khi Docker còn treo
+            self.assertTrue(t.is_alive())
+            ra.set()
+            t.join(5)
 
     def test_bo_dem(self):
         h = g.GioiHan()

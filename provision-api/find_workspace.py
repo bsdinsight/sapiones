@@ -19,7 +19,7 @@ from pydantic import BaseModel
 
 import billing
 import tenant_mail
-from gioi_han import GioiHan, client_ip
+from gioi_han import GioiHan, ip_rule
 
 router = APIRouter()
 PER_EMAIL, PER_IP, PER_ALL = 3, 20, 500       # mỗi giờ
@@ -70,7 +70,7 @@ def find(body: FindIn, request: Request):
     email = body.email.strip().lower()
     if len(email) > 254 or not tenant_mail.EMAIL_RE.match(email):
         return _err(400, 'email_invalid', 'Email không hợp lệ.')
-    if not _LIMIT.ok(('all', PER_ALL, 3600), ('ip:' + client_ip(request), PER_IP, 3600), ('e:' + email, PER_EMAIL, 3600)):
+    if not _LIMIT.ok(('all', PER_ALL, 3600), *ip_rule(request, 'ip', PER_IP, 3600), ('e:' + email, PER_EMAIL, 3600)):
         return _err(429, 'rate_limited', 'Bạn thử quá nhiều lần, vui lòng đợi một giờ.')
     threading.Thread(target=_work, args=(email,), daemon=True).start()
     return {'ok': True, 'message': MESSAGE}

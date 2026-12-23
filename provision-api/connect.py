@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 import billing
-from gioi_han import GioiHan, client_ip
+from gioi_han import GioiHan, ip_rule
 from log_an_toan import ma_loi
 
 router = APIRouter()
@@ -139,7 +139,7 @@ def connect_start(body: StartIn, request: Request):
     if old:   # báo sớm, trước khi gửi mã
         return _err(409, 'company_exists', 'Mã số thuế này đã được kết nối bởi %s. Dùng email cùng tên miền công ty '
                     'hoặc liên hệ người đó / BSD.' % old, owner_hint=old)
-    if not _LIMIT.ok(('ip:' + client_ip(request), 20, 3600), ('e:' + email, 3, 3600)):
+    if not _LIMIT.ok(*ip_rule(request, 'ip', 20, 3600), ('e:' + email, 3, 3600)):
         return _err(429, 'rate_limited', 'Bạn thử quá nhiều lần, vui lòng đợi.')
     code = '%06d' % secrets.randbelow(1000000)
     rid = secrets.token_urlsafe(9)

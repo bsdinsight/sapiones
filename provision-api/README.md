@@ -38,7 +38,12 @@ ufw allow from 172.18.0.0/16 to any port 8088 proto tcp
 Giới hạn số lần theo IP dùng `CF-Connecting-IP`, và chỉ tin header này khi kết nối đến từ cloudflared (`gioi_han.py`).
 Mặc định dịch vụ hỏi Docker địa chỉ container `sapiones-cloudflared`; container tên khác thì đặt `CLOUDFLARED_CONTAINER`,
 cloudflared chạy ngoài Docker thì đặt `TRUSTED_PROXIES` (IP hoặc dải) trong `.env`. Log có `TRUSTED_PROXY_NONE` nghĩa là
-chưa nhận ra cloudflared, mọi khách đang bị tính chung một IP: phải sửa ngay.
+chưa tìm được cloudflared: giới hạn theo IP tạm bỏ, giới hạn theo email và giới hạn chung vẫn áp dụng. Tìm lại được thì log
+có `TRUSTED_PROXY_OK`. Hai dòng này chỉ in khi trạng thái đổi.
+
+## Log khi tạo workspace lỗi
+`PROVISION_FAILED ws=… rc=… step=… error=…`: `step` là bước **vừa bắt đầu** khi lỗi xảy ra (`tao_db`, `hau_xu_ly`,
+`dat_cong_ty`, `dat_chu`, `license`, `goi_dich_vu`, `hoan_tat`). Log không ghi nội dung lỗi và thông tin khách.
 
 ## Cloudflare
 - Tunnel **ingress** thêm route `register.sapiones.com → http://<BIND_HOST>:8088` (api chạy trên host)

@@ -18,7 +18,7 @@ TRUSTED = [ipaddress.ip_network(x.strip(), strict=False)
 CONTAINER = os.environ.get('CLOUDFLARED_CONTAINER') or 'sapiones-cloudflared'
 _REFRESH = 30          # giây giữa hai lần hỏi Docker
 _lock = threading.Lock()
-_found = {'ips': frozenset(), 'at': None}
+_found = {'ips': frozenset(), 'at': None, 'ok': None}
 
 
 def _docker_ips():
@@ -26,26 +26,30 @@ def _docker_ips():
         out = subprocess.run(
             ['docker', 'inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}', CONTAINER],
             capture_output=True, timeout=5, check=True).stdout.decode().split()
-        ips = frozenset(ipaddress.ip_address(x) for x in out)
-    except Exception as e:
-        ips = frozenset()
-        print('TRUSTED_PROXY_LOOKUP_FAILED %s' % type(e).__name__, flush=True)
-    if not ips:
-        print('TRUSTED_PROXY_NONE: khách sẽ bị tính chung một IP, cần đặt TRUSTED_PROXIES trong .env', flush=True)
-    return ips
+        return frozenset(ipaddress.ip_address(x) for x in out)
+    except Exception:
+        return frozenset()
 
 
-def _trusted(peer):
-    if TRUSTED:
-        return any(peer in n for n in TRUSTED)
-    if not peer.is_private:
-        return False
+def _proxies():
+    """Địa chỉ cloudflared, hỏi lại Docker định kỳ vì container khởi động lại có thể đổi địa chỉ. Một yêu cầu đi hỏi, các
+    yêu cầu khác dùng kết quả đang có, không phải chờ."""
     with _lock:
         now = time.monotonic()
-        # Địa chỉ cloudflared đổi khi container khởi động lại, địa chỉ cũ có thể về container khác: hỏi lại định kỳ.
-        if _found['at'] is None or now - _found['at'] >= _REFRESH:
-            _found.update(ips=_docker_ips(), at=now)
-        return peer in _found['ips']
+        due = _found['at'] is None or now - _found['at'] >= _REFRESH
+        if due:
+            _found['at'] = now
+    if due:
+        ips = _docker_ips()
+        with _lock:
+            changed = _found['ok'] is not bool(ips)
+            _found.update(ips=ips, ok=bool(ips))
+        if changed and ips:
+            print('TRUSTED_PROXY_OK', flush=True)
+        elif changed:
+            print('TRUSTED_PROXY_NONE: không tìm được cloudflared, tạm bỏ giới hạn theo IP. '
+                  'Đặt CLOUDFLARED_CONTAINER hoặc TRUSTED_PROXIES trong .env', flush=True)
+    return _found['ips']
 
 
 def _ip(text):
@@ -57,13 +61,30 @@ def _ip(text):
 
 
 def client_ip(request):
-    peer = _ip(request.client.host if request.client else '')
-    if peer is None:
-        return '?'
-    ip = peer
-    if _trusted(peer):
-        ip = _ip(request.headers.get('cf-connecting-ip')) or peer
+    """IP người gọi; None khi không xác định được (không gộp mọi khách vào IP của cloudflared)."""
+    ip = _ip(request.client.host if request.client else '')
+    if ip is None:
+        return None
+    if TRUSTED:
+        trusted = any(ip in n for n in TRUSTED)
+    elif ip.is_private:
+        ips = _proxies()
+        if not ips:
+            return None
+        trusted = ip in ips
+    else:
+        trusted = False
+    if trusted:
+        ip = _ip(request.headers.get('cf-connecting-ip'))
+        if ip is None:
+            return None
     return str(ipaddress.ip_network((ip, 64), strict=False)) if ip.version == 6 else str(ip)
+
+
+def ip_rule(request, prefix, limit, window):
+    """Giới hạn theo IP cho GioiHan.ok(*...); rỗng khi không xác định được IP, các giới hạn khác vẫn áp dụng."""
+    ip = client_ip(request)
+    return [('%s:%s' % (prefix, ip), limit, window)] if ip else []
 
 
 class GioiHan:

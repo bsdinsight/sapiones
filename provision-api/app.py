@@ -28,7 +28,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from gioi_han import GioiHan, client_ip as _client_ip
+from gioi_han import GioiHan, ip_rule
 from log_an_toan import buoc_loi, ma_loi
 
 # ── Config (env) ──────────────────────────────────────────────────────────
@@ -353,7 +353,7 @@ def health():
 def subdomain_check(request: Request, name: str = '', from_company: int = 0):
     """Form gọi realtime khi user gõ tên công ty / sửa slug.
     from_company=1: input là TÊN CÔNG TY (bỏ token pháp lý); mặc định: slug user gõ."""
-    if not _LIMIT.ok(('chk:' + _client_ip(request), 60, 60)):
+    if not _LIMIT.ok(*ip_rule(request, 'chk', 60, 60)):
         return _err(429, 'rate_limited', 'Bạn thử quá nhiều lần, vui lòng đợi.')
     slug = _slugify(name, strip_legal=bool(from_company))
     if not slug:
@@ -377,8 +377,7 @@ def register_start(body: StartIn, request: Request):
     company = (body.company or '').strip()
     if len(company) < 2:
         return _err(400, 'company_required', 'Vui lòng nhập tên công ty.')
-    ip = _client_ip(request)
-    if not _LIMIT.ok(('ip:' + ip, 20, 3600), ('e:' + email, 3, 3600)):
+    if not _LIMIT.ok(*ip_rule(request, 'ip', 20, 3600), ('e:' + email, 3, 3600)):
         return _err(429, 'rate_limited', 'Bạn thử quá nhiều lần, vui lòng đợi.')
     # Subdomain: ưu tiên slug user tự gõ (sanitize nhẹ), else suy từ tên công ty (bỏ token pháp lý).
     slug = (_slugify(body.subdomain, strip_legal=False) if (body.subdomain or '').strip()

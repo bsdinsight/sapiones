@@ -72,7 +72,7 @@ def find(body: FindIn, request: Request):
         return _err(400, 'email_invalid', 'Email không hợp lệ.')
     if not _LIMIT.ok(('all', PER_ALL, 3600), *ip_rule(request, 'ip', PER_IP, 3600), ('e:' + email, PER_EMAIL, 3600)):
         return _err(429, 'rate_limited', 'Bạn thử quá nhiều lần, vui lòng đợi một giờ.')
-    threading.Thread(target=_work, args=(email,), daemon=True).start()
+    threading.Thread(target=_work, args=(email,), name='find_workspace', daemon=True).start()
     return {'ok': True, 'message': MESSAGE}
 
 

@@ -28,7 +28,7 @@ class TestFind(unittest.TestCase):
     def find(self, email, ip='198.51.100.1'):
         r = self.c.post('/v1/workspace/find', json={'email': email}, headers={'cf-connecting-ip': ip})
         for t in threading.enumerate():
-            if t.name.endswith('(_work)'):
+            if t.name == 'find_workspace':
                 t.join(5)
         return r
 

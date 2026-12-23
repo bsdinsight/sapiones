@@ -14,13 +14,19 @@ Workspace tự sinh, tự kiểm mã; ở đây không lưu, không ghi mã vào
 riêng (bảng mail_tokens) hoặc token tính tiền (billing.py).
 
   python3 tenant_mail.py enroll <ws>    cấp token gửi thư cho workspace chưa có token (không bật saas / tính tiền)
-  python3 tenant_mail.py list           workspace nào đã gửi được (không in token)
+  python3 tenant_mail.py list           workspace nào đã gửi được, hạn mức ngày (không in token)
+  python3 tenant_mail.py lock <ws>      ngừng gửi thư cho workspace NGAY (không cần khởi động lại); mở lại: unlock <ws>
+  python3 tenant_mail.py cap <ws> <n>   đặt riêng hạn mức mỗi loại thư mỗi ngày (n = 0: về cách tính mặc định)
+
+Hạn mức ngày mỗi loại thư: workspace dùng thử TRIAL_CAPS; workspace đã mua hoặc do BSD cấp token thì theo số người dùng
+đang hoạt động, không quá trần cứng ở LIMITS. Số thư trong ngày ghi ở billing.db nên khởi động lại không mất.
 """
+import base64
+import json
 import os
 import re
 import subprocess
 import sys
-import threading
 import time
 
 from fastapi import APIRouter
@@ -28,58 +34,111 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 import billing
+from gioi_han import GioiHan
 
 router = APIRouter()
 CODE_TTL_MIN = 10          # khớp thời hạn mã trong Odoo
-# kind: (mỗi email / giờ, mỗi workspace / giờ, mỗi workspace / ngày)
+# kind: (mỗi email của một workspace / giờ, số thư / ngày cho mỗi người dùng, trần cứng / ngày của một workspace)
 LIMITS = {
-    'reset': (5, 60, 200),
-    'app_otp': (10, 300, 1000),
-    'invite': (3, 60, 200),
-    'relink': (3, 60, 200),
+    'reset': (5, 1, 200),
+    'app_otp': (10, 2, 1000),
+    'invite': (3, 1, 200),
+    'relink': (3, 1, 200),
 }
+MIN_CAP = 50               # mức thấp nhất / ngày của workspace đã mua hoặc do BSD cấp token
+TRIAL_CAPS = {'reset': 50, 'app_otp': 50, 'invite': 20, 'relink': 20}   # workspace dùng thử, mỗi ngày
+TRIAL_SHARED = ('invite', 'relink')      # workspace dùng thử: hai loại này tính gộp vào một hạn mức
+MAX_CAP = 2000             # trần khi đặt riêng bằng lệnh cap
+LINK_MAX_DAYS = 60
+TRIAL_EMAIL_ALL = 10       # một email nhận từ mọi workspace dùng thử cộng lại, mỗi loại / giờ
 # Workspace demo công khai: không gửi thư tài khoản.
 BLOCKED = {t.strip() for t in os.environ.get('MAIL_BLOCKED_TENANTS', 'demo,may,fnb,nganhang,kpidemo').split(',')
            if t.strip()}
 EMAIL_RE = re.compile(r'^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$')
-LINK_TOKEN_RE = re.compile(r'[A-Za-z0-9_=-]{20,600}')
 WS_RE = re.compile(r'^[a-z0-9][a-z0-9-]{2,30}$')
 SCHEMA = ('CREATE TABLE IF NOT EXISTS mail_tokens (tenant TEXT PRIMARY KEY, token_hash TEXT NOT NULL, '
-          'created_at TEXT NOT NULL);')
+          'created_at TEXT NOT NULL);'
+          'CREATE TABLE IF NOT EXISTS mail_policy (tenant TEXT PRIMARY KEY, locked INTEGER NOT NULL DEFAULT 0, '
+          'cap INTEGER NOT NULL DEFAULT 0);'
+          'CREATE TABLE IF NOT EXISTS mail_sent (tenant TEXT NOT NULL, kind TEXT NOT NULL, at REAL NOT NULL);'
+          'CREATE INDEX IF NOT EXISTS mail_sent_idx ON mail_sent (tenant, kind, at);')
 
 send_mail = None           # app.py gán: send_mail(to, tiêu đề, nội dung)
 base_domain = 'sapiones.com'   # app.py gán theo BASE_DOMAIN
-_RATE = {}
-_rate_lock = threading.Lock()
+_LIMIT = GioiHan()
 
 
 def _err(code, error):
     return JSONResponse(status_code=code, content={'ok': False, 'error': error})
 
 
-def _rate_ok(key, limit, window=3600):
-    now = time.time()
-    with _rate_lock:
-        if len(_RATE) > 5000:
-            for k in [k for k, v in _RATE.items() if not v or now - v[-1] > 86400]:
-                _RATE.pop(k, None)
-        arr = [t for t in _RATE.get(key, []) if now - t < window]
-        ok = len(arr) < limit
-        if ok:
-            arr.append(now)
-        _RATE[key] = arr
-        return ok
-
-
 def authed(tenant, token):
     if not tenant or not token:
         return False
     with billing._lock, billing.db() as con:
-        con.execute(SCHEMA)
+        con.executescript(SCHEMA)
         row = con.execute('SELECT token_hash FROM mail_tokens WHERE tenant=?', (tenant,)).fetchone()
         if row and billing.secrets.compare_digest(row['token_hash'], billing._h(token)):
             return True
         return bool(billing._auth(con, tenant, token))
+
+
+def policy(tenant):
+    """(đang khoá, là workspace dùng thử, {loại thư: hạn mức ngày})."""
+    with billing._lock, billing.db() as con:
+        con.executescript(SCHEMA)
+        row = con.execute('SELECT locked, cap FROM mail_policy WHERE tenant=?', (tenant,)).fetchone()
+        ours = con.execute('SELECT 1 FROM mail_tokens WHERE tenant=?', (tenant,)).fetchone()
+        paid = con.execute('SELECT 1 FROM periods WHERE tenant=? AND end>=?',
+                           (tenant, billing.dt.date.today().isoformat())).fetchone()
+        t = con.execute('SELECT admin_now, mobile_now FROM tenants WHERE tenant=?', (tenant,)).fetchone()
+    users = (t['admin_now'] or 0) + (t['mobile_now'] or 0) if t else 0
+    trial, caps = not (ours or paid), {}
+    for kind, (_per_email, per_user, hard) in LIMITS.items():
+        if row and row['cap']:
+            caps[kind] = min(row['cap'], MAX_CAP)
+        else:
+            caps[kind] = TRIAL_CAPS[kind] if trial else max(MIN_CAP, min(users * per_user, hard))
+    return bool(row and row['locked']), trial, caps
+
+
+def reserve(tenant, kind, email, trial, cap):
+    """None khi được gửi (đã trừ lượt), không thì mã lỗi. Lượt bị từ chối ở bất kỳ mức nào không trừ vào mức nào."""
+    now = time.time()
+    rules = [('e:%s:%s:%s' % (kind, tenant, email), LIMITS[kind][0], 3600)]
+    if trial:      # chỉ đếm và chặn workspace dùng thử: không làm công ty khác mất thư
+        rules.append(('E:%s:%s' % (kind, email), TRIAL_EMAIL_ALL, 3600))
+    with billing._lock, billing.db() as con:
+        con.executescript(SCHEMA)
+        con.execute('DELETE FROM mail_sent WHERE at<?', (now - 86400,))
+        kinds = TRIAL_SHARED if trial and kind in TRIAL_SHARED else (kind,)
+        if con.execute('SELECT count(*) FROM mail_sent WHERE tenant=? AND kind IN (%s)' % ','.join('?' * len(kinds)),
+                       (tenant, *kinds)).fetchone()[0] >= cap:
+            return 'tenant_limited'
+        if not _LIMIT.ok(*rules):
+            return 'rate_limited'
+        con.execute('INSERT INTO mail_sent VALUES (?,?,?)', (tenant, kind, now))
+
+
+def link_ok(kind, token):
+    """Đúng dạng token đăng ký của Odoo (tools.hash_sign, phạm vi signup) và đúng loại thư, không mang nội dung khác.
+    Chữ ký do workspace tự kiểm khi mở link; ở đây chỉ kiểm cấu trúc."""
+    if not re.fullmatch(r'[A-Za-z0-9_-]{60,600}', token):
+        return False
+    try:
+        raw = base64.urlsafe_b64decode(token + '=' * (-len(token) % 4))
+        if raw[:1] != b'\x01' or base64.urlsafe_b64encode(raw).decode().rstrip('=') != token:
+            return False
+        left = int.from_bytes(raw[1:9], 'little') - time.time()
+        text = raw[41:].decode('ascii')
+        value = json.loads(text)
+        partner, users, login_date, signup_type = value
+    except (ValueError, TypeError):
+        return False
+    return (0 < left < LINK_MAX_DAYS * 86400 and json.dumps(value) == text
+            and type(partner) is int and type(users) is list and all(type(u) is int for u in users)
+            and (login_date in (None, 'None') or type(login_date) is int)
+            and signup_type == ('signup' if kind == 'invite' else 'reset'))
 
 
 def compose(kind, tenant, value):
@@ -124,15 +183,20 @@ def mail_send(body: SendIn):
         return _err(403, 'blocked')
     if kind not in LIMITS or len(email) > 254 or not EMAIL_RE.match(email):
         return _err(400, 'bad_request')
-    value, rule = ((body.code, r'[0-9]{6}') if kind in ('reset', 'app_otp') else (body.link_token, LINK_TOKEN_RE))
-    if not re.fullmatch(rule, value):
+    if kind in ('reset', 'app_otp'):
+        value, good = body.code, re.fullmatch(r'[0-9]{6}', body.code)
+    else:
+        value, good = body.link_token, link_ok(kind, body.link_token)
+    if not good:
         return _err(400, 'bad_request')
-    per_email, per_hour, per_day = LIMITS[kind]
-    # Kiểm email trước: một người bấm nhiều lần không ăn vào hạn mức chung của công ty.
-    if not (_rate_ok('e:%s:%s' % (kind, email), per_email) and _rate_ok('h:%s:%s' % (kind, tenant), per_hour)
-            and _rate_ok('d:%s:%s' % (kind, tenant), per_day, 86400)):
-        print('TENANT_MAIL_LIMITED tenant=%s kind=%s' % (tenant, kind), flush=True)
-        return _err(429, 'rate_limited')
+    locked, trial, caps = policy(tenant)
+    if locked:
+        print('TENANT_MAIL_LOCKED tenant=%s kind=%s' % (tenant, kind), flush=True)
+        return _err(403, 'locked')
+    error = reserve(tenant, kind, email, trial, caps[kind])
+    if error:
+        print('TENANT_MAIL_LIMITED tenant=%s kind=%s %s' % (tenant, kind, error), flush=True)
+        return _err(429, error)
     try:
         send_mail(email, *compose(kind, tenant, value))
     except Exception as e:
@@ -162,21 +226,42 @@ def enroll(tenant):
     subprocess.run(['docker', 'compose', '-f', 'docker-compose.vps.yml', 'exec', '-T', 'db', 'bash', '-lc', cmd],
                    input=sql.encode(), cwd=os.environ.get('SAPIONES_REPO', '/root/sapiones'), check=True)
     with billing._lock, billing.db() as con:
-        con.execute(SCHEMA)
+        con.executescript(SCHEMA)
         con.execute('INSERT OR REPLACE INTO mail_tokens VALUES (?,?,?)',
                     (tenant, billing._h(token), billing.dt.datetime.now().isoformat()))
     print('Đã cấp token gửi thư cho %s. Khởi động lại Odoo để nhận token (tham số được nhớ đệm).'
           % tenant)
 
 
+def set_policy(tenant, field, value):
+    if not WS_RE.match(tenant):
+        sys.exit('Tên workspace không hợp lệ.')
+    with billing._lock, billing.db() as con:
+        con.executescript(SCHEMA)
+        if not con.execute('SELECT 1 FROM tenants WHERE tenant=? UNION SELECT 1 FROM mail_tokens WHERE tenant=?',
+                           (tenant, tenant)).fetchone():
+            sys.exit('Không có workspace %s.' % tenant)
+        con.execute('INSERT OR IGNORE INTO mail_policy(tenant) VALUES (?)', (tenant,))
+        con.execute('UPDATE mail_policy SET %s=? WHERE tenant=?' % field, (value, tenant))
+    locked, _trial, caps = policy(tenant)
+    print('%s: %s | hạn mức ngày %s' % (tenant, 'ĐANG KHOÁ gửi thư' if locked else 'đang gửi được', caps))
+
+
 if __name__ == '__main__':
     if len(sys.argv) == 3 and sys.argv[1] == 'enroll':
         enroll(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] in ('lock', 'unlock'):
+        set_policy(sys.argv[2], 'locked', int(sys.argv[1] == 'lock'))
+    elif len(sys.argv) == 4 and sys.argv[1] == 'cap' and sys.argv[3].isdigit() and int(sys.argv[3]) <= MAX_CAP:
+        set_policy(sys.argv[2], 'cap', int(sys.argv[3]))
     elif sys.argv[1:] == ['list']:
         with billing.db() as c:
-            c.execute(SCHEMA)
+            c.executescript(SCHEMA)
             own = {r[0] for r in c.execute('SELECT tenant FROM mail_tokens')}
-            for t in sorted(own | {r[0] for r in c.execute("SELECT tenant FROM tenants WHERE token_hash<>'-'")}):
-                print(t, '| token riêng' if t in own else '| token tính tiền', '| demo: không gửi' if t in BLOCKED else '')
+            names = sorted(own | {r[0] for r in c.execute("SELECT tenant FROM tenants WHERE token_hash<>'-'")})
+        for t in names:
+            locked, _trial, caps = policy(t)
+            print(t, '| token riêng' if t in own else '| token tính tiền',
+                  '| demo: không gửi' if t in BLOCKED else '| ĐANG KHOÁ' if locked else '| hạn mức ngày %s' % caps)
     else:
         sys.exit(__doc__)

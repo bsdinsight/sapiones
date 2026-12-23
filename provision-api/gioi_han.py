@@ -95,17 +95,20 @@ class GioiHan:
         self.lock = threading.Lock()
 
     def ok(self, *rules):
-        """rules: (khoá, số lần, giây), kiểm lần lượt. Chỉ ghi khi tất cả còn lượt."""
+        return self.hit(*rules) is None
+
+    def hit(self, *rules):
+        """rules: (khoá, số lần, giây), kiểm lần lượt. Trả khoá đầu tiên đã hết lượt (không ghi gì), None khi còn lượt."""
         now = time.time()
         with self.lock:
             fresh = []
             for key, limit, window in rules:
                 arr = [t for t, w in self.data.get(key, ()) if now - t < window]
                 if len(arr) >= limit:
-                    return False
+                    return key
                 fresh.append((key, [(t, window) for t in arr] + [(now, window)]))
             if len(self.data) > self.MAX_KEYS:
                 for k in [k for k, v in self.data.items() if now - v[-1][0] >= v[-1][1]]:
                     del self.data[k]
             self.data.update(fresh)
-            return True
+            return None

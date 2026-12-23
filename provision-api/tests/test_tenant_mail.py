@@ -4,6 +4,7 @@ import io
 import os
 import sys
 import tempfile
+import threading
 import unittest
 
 os.environ['BILLING_DB'] = os.path.join(tempfile.mkdtemp(), 'b.db')
@@ -28,12 +29,22 @@ def link(loai='signup', values=None, het=3600, dau=b'\x01', text=None):
 
 class TestTenantMail(unittest.TestCase):
     def setUp(self):
-        tm._LIMIT.data.clear()
+        self.xoa_dem()
         self.mail = []
         app._deliver = self.mail.append
         self.c = TestClient(app.app)
         billing.register_tenant('congtya', 'tok-a', 'a@example.com', 'A')
         billing.register_tenant('may', 'tok-may', 'm@example.com', 'May')
+
+    def xoa_dem(self):
+        tm._LIMIT.data.clear()
+        with billing.db() as con:
+            con.executescript(tm.SCHEMA)
+            con.execute('DELETE FROM mail_sent')
+
+    def da_gui(self, tenant, kind):
+        with billing.db() as con:
+            return con.execute('SELECT count(*) FROM mail_sent WHERE tenant=? AND kind=?', (tenant, kind)).fetchone()[0]
 
     def send(self, **kw):
         return self.c.post('/v1/mail/send', json={'kind': 'reset', 'tenant': 'congtya', 'token': 'tok-a', 'email': 'nv@example.com',
@@ -84,20 +95,21 @@ class TestTenantMail(unittest.TestCase):
             r = self.nhieu(51, kind=kind)
             self.assertEqual([x.status_code for x in r], [200] * 50 + [429], kind)
             self.assertEqual(r[-1].json()['error'], 'tenant_limited')
-        self.assertEqual(self.send(kind='invite', link_token=link()).status_code, 200)
+        r = self.nhieu(11, kind='invite', link_token=link())
+        self.assertEqual([x.status_code for x in r], [200] * 10 + [429])
         self.assertNotIn('e:reset:congtya:n50@example.com', tm._LIMIT.data)      # bị từ chối: không tạo khoá
 
     def test_theo_nguoi_dung(self):
         with billing.db() as con:
             con.executescript(tm.SCHEMA)
             con.execute('UPDATE tenants SET admin_now=5, mobile_now=115 WHERE tenant=?', ('congtya',))
-        self.assertEqual(set(tm.policy('congtya')[1].values()), {50})             # tự khai số người không nâng được mức dùng thử
+        self.assertEqual(tm.policy('congtya')[2], tm.TRIAL_CAPS)             # tự khai số người không nâng được mức dùng thử
         with billing.db() as con:
             con.execute("INSERT INTO periods(tenant,start,end,admin,mobile) VALUES ('congtya','2020-01-01','2999-01-01',5,115)")
-        self.assertEqual(tm.policy('congtya')[1], {'reset': 120, 'app_otp': 240, 'invite': 120, 'relink': 120})
+        self.assertEqual(tm.policy('congtya')[2], {'reset': 120, 'app_otp': 240, 'invite': 120, 'relink': 120})
         with billing.db() as con:
             con.execute('UPDATE tenants SET mobile_now=99999 WHERE tenant=?', ('congtya',))
-        self.assertEqual(tm.policy('congtya')[1], {'reset': 200, 'app_otp': 1000, 'invite': 200, 'relink': 200})
+        self.assertEqual(tm.policy('congtya')[2], {'reset': 200, 'app_otp': 1000, 'invite': 200, 'relink': 200})
         with billing.db() as con:
             con.execute("DELETE FROM periods WHERE tenant='congtya'")
             con.execute('UPDATE tenants SET admin_now=0, mobile_now=0')
@@ -129,16 +141,40 @@ class TestTenantMail(unittest.TestCase):
         r = [self.send() for _i in range(20)]
         self.assertEqual([x.status_code for x in r], [200] * 5 + [429] * 15)
         self.assertEqual(r[-1].json()['error'], 'rate_limited')
-        self.assertEqual(len(tm._LIMIT.data['d:reset:congtya']), 5)               # bấm nhiều lần không ăn hạn mức công ty
+        self.assertEqual(self.da_gui('congtya', 'reset'), 5)               # bấm nhiều lần không ăn hạn mức công ty
 
-    def test_cong_ty_khong_anh_huong_nhau(self):
+    def test_dung_thu_khong_chan_cong_ty_that(self):
         for i in range(5):
             billing.register_tenant('cty%d' % i, 'tok-%d' % i, 'x@example.com', 'x')
-        self.assertEqual([self.send().status_code for _i in range(6)], [200] * 5 + [429])
-        gui = lambda i: self.send(tenant='cty%d' % i, token='tok-%d' % i).status_code
-        self.assertEqual([gui(0) for _i in range(6)], [200] * 5 + [429])
-        self.assertEqual([gui(i) for i in (1, 2) for _j in range(5)], [200] * 10)
-        self.assertEqual(gui(3), 429)                                             # 20 thư từ mọi công ty
+        with billing.db() as con:
+            con.execute('INSERT OR REPLACE INTO mail_tokens VALUES (?,?,?)', ('khachthat', billing._h('tok-kt'), 'x'))
+        for kind, moi in (('reset', 5), ('app_otp', 10)):
+            gui = lambda ws, tok: self.send(tenant=ws, token=tok, kind=kind).status_code
+            r = [gui('cty%d' % i, 'tok-%d' % i) for i in range(5) for _j in range(moi)]
+            self.assertEqual(r.count(200), tm.TRIAL_EMAIL_ALL, kind)
+            self.assertEqual([gui('khachthat', 'tok-kt') for _i in range(moi + 1)], [200] * moi + [429], kind)
+        self.xoa_dem()                                                             # chiều ngược lại
+        for _i in range(5):
+            self.send(tenant='khachthat', token='tok-kt')
+        self.assertFalse([k for k in tm._LIMIT.data if k.startswith('E:')])
+
+    def test_khoi_dong_lai_khong_mat_dem(self):
+        self.nhieu(50)
+        tm._LIMIT.data.clear()                                                     # như khởi động lại dịch vụ
+        self.assertEqual(self.send(email='moi@example.com').json()['error'], 'tenant_limited')
+        with billing.db() as con:
+            self.assertNotIn('@', str([tuple(x) for x in con.execute('SELECT * FROM mail_sent')]))
+            con.execute('UPDATE mail_sent SET at=at-86401')
+        self.assertEqual(self.send(email='moi@example.com').status_code, 200)
+        self.assertEqual(self.da_gui('congtya', 'reset'), 1)
+
+    def test_gui_dong_thoi_khong_vuot(self):
+        kq = []
+        ts = [threading.Thread(target=lambda i=i: kq.append(tm.reserve('congtya', 'invite', 'd%d@example.com' % i, True, 10)))
+              for i in range(30)]
+        [x.start() for x in ts]
+        [x.join() for x in ts]
+        self.assertEqual((kq.count(None), self.da_gui('congtya', 'invite')), (10, 10))
 
     def test_loi_gui_khong_lo_ma(self):
         def hong(msg):

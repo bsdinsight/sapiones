@@ -18,8 +18,8 @@ riêng (bảng mail_tokens) hoặc token tính tiền (billing.py).
   python3 tenant_mail.py lock <ws>      ngừng gửi thư cho workspace NGAY (không cần khởi động lại); mở lại: unlock <ws>
   python3 tenant_mail.py cap <ws> <n>   đặt riêng hạn mức mỗi loại thư mỗi ngày (n = 0: về cách tính mặc định)
 
-Hạn mức ngày mỗi loại thư: workspace dùng thử TRIAL_CAP; workspace đã mua hoặc do BSD cấp token thì theo số người dùng
-đang hoạt động, không quá trần cứng ở LIMITS.
+Hạn mức ngày mỗi loại thư: workspace dùng thử TRIAL_CAPS; workspace đã mua hoặc do BSD cấp token thì theo số người dùng
+đang hoạt động, không quá trần cứng ở LIMITS. Số thư trong ngày ghi ở billing.db nên khởi động lại không mất.
 """
 import base64
 import json
@@ -45,10 +45,11 @@ LIMITS = {
     'invite': (3, 1, 200),
     'relink': (3, 1, 200),
 }
-TRIAL_CAP = 50             # mỗi loại / ngày; cũng là mức thấp nhất của workspace khác
+MIN_CAP = 50               # mức thấp nhất / ngày của workspace đã mua hoặc do BSD cấp token
+TRIAL_CAPS = {'reset': 50, 'app_otp': 50, 'invite': 10, 'relink': 10}   # workspace dùng thử, mỗi ngày
 MAX_CAP = 2000             # trần khi đặt riêng bằng lệnh cap
 LINK_MAX_DAYS = 60
-EMAIL_ALL = 4              # một email nhận từ mọi workspace: gấp mấy lần mức của một workspace
+TRIAL_EMAIL_ALL = 10       # một email nhận từ mọi workspace dùng thử cộng lại, mỗi loại / giờ
 # Workspace demo công khai: không gửi thư tài khoản.
 BLOCKED = {t.strip() for t in os.environ.get('MAIL_BLOCKED_TENANTS', 'demo,may,fnb,nganhang,kpidemo').split(',')
            if t.strip()}
@@ -57,7 +58,9 @@ WS_RE = re.compile(r'^[a-z0-9][a-z0-9-]{2,30}$')
 SCHEMA = ('CREATE TABLE IF NOT EXISTS mail_tokens (tenant TEXT PRIMARY KEY, token_hash TEXT NOT NULL, '
           'created_at TEXT NOT NULL);'
           'CREATE TABLE IF NOT EXISTS mail_policy (tenant TEXT PRIMARY KEY, locked INTEGER NOT NULL DEFAULT 0, '
-          'cap INTEGER NOT NULL DEFAULT 0);')
+          'cap INTEGER NOT NULL DEFAULT 0);'
+          'CREATE TABLE IF NOT EXISTS mail_sent (tenant TEXT NOT NULL, kind TEXT NOT NULL, at REAL NOT NULL);'
+          'CREATE INDEX IF NOT EXISTS mail_sent_idx ON mail_sent (tenant, kind, at);')
 
 send_mail = None           # app.py gán: send_mail(to, tiêu đề, nội dung)
 base_domain = 'sapiones.com'   # app.py gán theo BASE_DOMAIN
@@ -80,7 +83,7 @@ def authed(tenant, token):
 
 
 def policy(tenant):
-    """(đang khoá, {loại thư: hạn mức ngày})."""
+    """(đang khoá, là workspace dùng thử, {loại thư: hạn mức ngày})."""
     with billing._lock, billing.db() as con:
         con.executescript(SCHEMA)
         row = con.execute('SELECT locked, cap FROM mail_policy WHERE tenant=?', (tenant,)).fetchone()
@@ -89,13 +92,29 @@ def policy(tenant):
                            (tenant, billing.dt.date.today().isoformat())).fetchone()
         t = con.execute('SELECT admin_now, mobile_now FROM tenants WHERE tenant=?', (tenant,)).fetchone()
     users = (t['admin_now'] or 0) + (t['mobile_now'] or 0) if t else 0
-    caps = {}
+    trial, caps = not (ours or paid), {}
     for kind, (_per_email, per_user, hard) in LIMITS.items():
         if row and row['cap']:
             caps[kind] = min(row['cap'], MAX_CAP)
         else:
-            caps[kind] = max(TRIAL_CAP, min(users * per_user, hard)) if ours or paid else TRIAL_CAP
-    return bool(row and row['locked']), caps
+            caps[kind] = TRIAL_CAPS[kind] if trial else max(MIN_CAP, min(users * per_user, hard))
+    return bool(row and row['locked']), trial, caps
+
+
+def reserve(tenant, kind, email, trial, cap):
+    """None khi được gửi (đã trừ lượt), không thì mã lỗi. Lượt bị từ chối ở bất kỳ mức nào không trừ vào mức nào."""
+    now = time.time()
+    rules = [('e:%s:%s:%s' % (kind, tenant, email), LIMITS[kind][0], 3600)]
+    if trial:      # chỉ đếm và chặn workspace dùng thử: không làm công ty khác mất thư
+        rules.append(('E:%s:%s' % (kind, email), TRIAL_EMAIL_ALL, 3600))
+    with billing._lock, billing.db() as con:
+        con.executescript(SCHEMA)
+        con.execute('DELETE FROM mail_sent WHERE at<?', (now - 86400,))
+        if con.execute('SELECT count(*) FROM mail_sent WHERE tenant=? AND kind=?', (tenant, kind)).fetchone()[0] >= cap:
+            return 'tenant_limited'
+        if not _LIMIT.ok(*rules):
+            return 'rate_limited'
+        con.execute('INSERT INTO mail_sent VALUES (?,?,?)', (tenant, kind, now))
 
 
 def link_ok(kind, token):
@@ -167,18 +186,14 @@ def mail_send(body: SendIn):
         value, good = body.link_token, link_ok(kind, body.link_token)
     if not good:
         return _err(400, 'bad_request')
-    locked, caps = policy(tenant)
+    locked, trial, caps = policy(tenant)
     if locked:
         print('TENANT_MAIL_LOCKED tenant=%s kind=%s' % (tenant, kind), flush=True)
         return _err(403, 'locked')
-    # Hạn mức công ty kiểm trước; lượt bị từ chối ở bất kỳ mức nào không trừ vào mức nào.
-    day = 'd:%s:%s' % (kind, tenant)
-    per_email = LIMITS[kind][0]
-    hit = _LIMIT.hit((day, caps[kind], 86400), ('e:%s:%s:%s' % (kind, tenant, email), per_email, 3600),
-                     ('E:%s:%s' % (kind, email), per_email * EMAIL_ALL, 3600))
-    if hit:
-        print('TENANT_MAIL_LIMITED tenant=%s kind=%s %s' % (tenant, kind, 'company' if hit == day else 'email'), flush=True)
-        return _err(429, 'tenant_limited' if hit == day else 'rate_limited')
+    error = reserve(tenant, kind, email, trial, caps[kind])
+    if error:
+        print('TENANT_MAIL_LIMITED tenant=%s kind=%s %s' % (tenant, kind, error), flush=True)
+        return _err(429, error)
     try:
         send_mail(email, *compose(kind, tenant, value))
     except Exception as e:
@@ -225,7 +240,7 @@ def set_policy(tenant, field, value):
             sys.exit('Không có workspace %s.' % tenant)
         con.execute('INSERT OR IGNORE INTO mail_policy(tenant) VALUES (?)', (tenant,))
         con.execute('UPDATE mail_policy SET %s=? WHERE tenant=?' % field, (value, tenant))
-    locked, caps = policy(tenant)
+    locked, _trial, caps = policy(tenant)
     print('%s: %s | hạn mức ngày %s' % (tenant, 'ĐANG KHOÁ gửi thư' if locked else 'đang gửi được', caps))
 
 
@@ -242,7 +257,7 @@ if __name__ == '__main__':
             own = {r[0] for r in c.execute('SELECT tenant FROM mail_tokens')}
             names = sorted(own | {r[0] for r in c.execute("SELECT tenant FROM tenants WHERE token_hash<>'-'")})
         for t in names:
-            locked, caps = policy(t)
+            locked, _trial, caps = policy(t)
             print(t, '| token riêng' if t in own else '| token tính tiền',
                   '| demo: không gửi' if t in BLOCKED else '| ĐANG KHOÁ' if locked else '| hạn mức ngày %s' % caps)
     else:

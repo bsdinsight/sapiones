@@ -10,16 +10,17 @@ from fastapi.testclient import TestClient
 import app
 import billing
 import find_workspace as fw
-import tenant_mail as tm
+import gioi_han
 
 
 class TestFind(unittest.TestCase):
     def setUp(self):
-        tm._RATE.clear()
+        fw._LIMIT.data.clear()
         self.mail = []
         app._deliver = self.mail.append
         fw.workspace_exists = lambda n: n != 'daxoa'
-        self.c = TestClient(app.app)
+        gioi_han.TRUSTED = [gioi_han.ipaddress.ip_network('172.18.0.5/32')]
+        self.c = TestClient(app.app, client=('172.18.0.5', 5000))
         for ws, e in (('hai-a', 'Chu@Example.com'), ('hai-b', 'chu@example.com'), ('daxoa', 'chu@example.com'),
                       ('khac', 'khac@example.com'), ('may', 'demo@example.com')):
             billing.register_tenant(ws, 'tok-' + ws, e, ws)
@@ -49,8 +50,18 @@ class TestFind(unittest.TestCase):
 
     def test_gioi_han_nhu_nhau(self):
         for e in ('chu@example.com', 'la@example.com'):
-            self.assertEqual([self.find(e, ip=e).status_code for _i in range(4)], [200] * 3 + [429])
-        self.assertEqual([self.find('x%d@example.com' % i, ip='z').status_code for i in range(21)], [200] * 20 + [429])
+            self.assertEqual([self.find(e, ip='198.51.100.%d' % len(e)).status_code for _i in range(4)], [200] * 3 + [429])
+        self.assertEqual([self.find('x%d@example.com' % i, ip='203.0.113.9').status_code for i in range(21)], [200] * 20 + [429])
+
+    def test_bi_tu_choi_thi_khong_luu(self):
+        for i in range(fw.PER_ALL):
+            fw._LIMIT.ok(('all', fw.PER_ALL, 3600))
+        for i in range(30):
+            self.assertEqual(self.find('m%d@example.com' % i, ip='100.64.0.%d' % i).status_code, 429)
+        self.assertEqual(list(fw._LIMIT.data), ['all'])
+        # Trang này hết lượt không ảnh hưởng đăng ký
+        r = self.c.post('/v1/register/start', json={'email': 'moi@example.com', 'company': 'Cong ty QA rieng'})
+        self.assertNotEqual(r.status_code, 429)
 
     def test_log_khong_co_email(self):
         def hong(_m):

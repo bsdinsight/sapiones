@@ -28,7 +28,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from log_an_toan import che_email, ma_loi
+from gioi_han import GioiHan, client_ip as _client_ip
+from log_an_toan import buoc_loi, ma_loi
 
 # ── Config (env) ──────────────────────────────────────────────────────────
 REPO_DIR = os.environ.get('SAPIONES_REPO', '/root/sapiones')
@@ -162,23 +163,7 @@ async def demo_chooser(request: Request, call_next):
 
 
 _REQ = {}    # request_id -> {email,name,company,province,phone,code,exp,tries}
-_RATE = {}   # key -> [timestamps]
-
-
-def _client_ip(request: Request) -> str:
-    return (request.headers.get('cf-connecting-ip')
-            or (request.client.host if request.client else '?'))
-
-
-def _rate_ok(key: str, limit: int, window: int) -> bool:
-    now = time.time()
-    arr = [t for t in _RATE.get(key, []) if now - t < window]
-    if len(arr) >= limit:
-        _RATE[key] = arr
-        return False
-    arr.append(now)
-    _RATE[key] = arr
-    return True
+_LIMIT = GioiHan()   # đăng ký; các trang khác có bộ đếm riêng
 
 
 def _err(code_http: int, error: str, message: str):
@@ -368,7 +353,7 @@ def health():
 def subdomain_check(request: Request, name: str = '', from_company: int = 0):
     """Form gọi realtime khi user gõ tên công ty / sửa slug.
     from_company=1: input là TÊN CÔNG TY (bỏ token pháp lý); mặc định: slug user gõ."""
-    if not _rate_ok('chk:' + _client_ip(request), 60, 60):
+    if not _LIMIT.ok(('chk:' + _client_ip(request), 60, 60)):
         return _err(429, 'rate_limited', 'Bạn thử quá nhiều lần, vui lòng đợi.')
     slug = _slugify(name, strip_legal=bool(from_company))
     if not slug:
@@ -393,7 +378,7 @@ def register_start(body: StartIn, request: Request):
     if len(company) < 2:
         return _err(400, 'company_required', 'Vui lòng nhập tên công ty.')
     ip = _client_ip(request)
-    if not _rate_ok('e:' + email, 3, 3600) or not _rate_ok('ip:' + ip, 20, 3600):
+    if not _LIMIT.ok(('ip:' + ip, 20, 3600), ('e:' + email, 3, 3600)):
         return _err(429, 'rate_limited', 'Bạn thử quá nhiều lần, vui lòng đợi.')
     # Subdomain: ưu tiên slug user tự gõ (sanitize nhẹ), else suy từ tên công ty (bỏ token pháp lý).
     slug = (_slugify(body.subdomain, strip_legal=False) if (body.subdomain or '').strip()
@@ -449,6 +434,7 @@ def register_verify(body: VerifyIn):
         return _err(400, 'subdomain_required', 'Thiếu tên workspace, vui lòng đăng ký lại.')
     cands = [c for c in [base_slug] + ['%s-%d' % (base_slug, n) for n in range(2, 7)]
              if _TENANT_ID_RE.match(c)]
+    known = [r['email'], r['company'], r['name'], r.get('phone', ''), body.password]   # không được ra log
     tid = None
     for cand in cands:
         try:
@@ -463,13 +449,10 @@ def register_verify(body: VerifyIn):
             if e.returncode == 2:   # slug trùng → thử hậu tố kế
                 print("PROVISION_RETRY: id %s đã tồn tại" % cand, flush=True)
                 continue
-            print("PROVISION_FAILED rc=%s\nSTDOUT:\n%s\nSTDERR:\n%s" % (
-                e.returncode,
-                che_email((e.stdout or b'').decode('utf-8', 'replace'))[-3000:],
-                che_email((e.stderr or b'').decode('utf-8', 'replace'))[-3000:]), flush=True)
+            print("PROVISION_FAILED ws=%s %s" % (cand, buoc_loi(e, known)), flush=True)
             return _err(500, 'provision_failed', 'Lỗi tạo tài khoản, vui lòng liên hệ hỗ trợ.')
         except Exception as e:
-            print("PROVISION_ERROR:", ma_loi(e), flush=True)   # repr của TimeoutExpired chứa email, SĐT
+            print("PROVISION_ERROR ws=%s %s" % (cand, buoc_loi(e, known)), flush=True)
             return _err(500, 'provision_failed', 'Lỗi tạo tài khoản, vui lòng liên hệ hỗ trợ.')
     if not tid:
         return _err(409, 'subdomain_taken',
@@ -478,7 +461,7 @@ def register_verify(body: VerifyIn):
     try:
         billing.register_tenant(tid, billing_token, r['email'], r['company'], r.get('mst', ''))
     except Exception as e:
-        print("BILLING_REGISTER_FAILED:", tid, repr(e), flush=True)  # không chặn; billing_admin.py enroll sau
+        print("BILLING_REGISTER_FAILED:", tid, ma_loi(e), flush=True)  # không chặn; billing_admin.py enroll sau
     dns_ok = _create_tenant_dns(tid)
     url = 'https://%s.%s' % (tid, BASE_DOMAIN)
     try:
@@ -501,5 +484,4 @@ def _send_tenant_mail(to: str, subject: str, text: str):
 
 tenant_mail.send_mail = _send_tenant_mail
 tenant_mail.base_domain = BASE_DOMAIN
-find_workspace.client_ip = _client_ip
 find_workspace.workspace_exists = _tenant_db_exists

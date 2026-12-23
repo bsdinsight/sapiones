@@ -19,6 +19,7 @@ from pydantic import BaseModel
 
 import billing
 import tenant_mail
+from gioi_han import GioiHan, client_ip
 
 router = APIRouter()
 PER_EMAIL, PER_IP, PER_ALL = 3, 20, 500       # mỗi giờ
@@ -27,9 +28,8 @@ SCHEMA = 'CREATE TABLE IF NOT EXISTS tenant_contacts (tenant TEXT NOT NULL, emai
 MESSAGE = ('Nếu email này đã đăng ký Sapiones, địa chỉ công ty đã được gửi tới hộp thư đó. '
            'Nếu bạn là nhân viên, hãy hỏi quản trị viên của công ty.')
 
-# app.py gán
-client_ip = None
-workspace_exists = None
+_LIMIT = GioiHan()        # riêng của trang này, không chung với đăng ký hay quên mật khẩu
+workspace_exists = None   # app.py gán
 
 
 def _err(code, error, message):
@@ -70,8 +70,7 @@ def find(body: FindIn, request: Request):
     email = body.email.strip().lower()
     if len(email) > 254 or not tenant_mail.EMAIL_RE.match(email):
         return _err(400, 'email_invalid', 'Email không hợp lệ.')
-    ok = tenant_mail._rate_ok
-    if not (ok('fi:' + client_ip(request), PER_IP) and ok('fe:' + email, PER_EMAIL) and ok('fa', PER_ALL)):
+    if not _LIMIT.ok(('all', PER_ALL, 3600), ('ip:' + client_ip(request), PER_IP, 3600), ('e:' + email, PER_EMAIL, 3600)):
         return _err(429, 'rate_limited', 'Bạn thử quá nhiều lần, vui lòng đợi một giờ.')
     threading.Thread(target=_work, args=(email,), daemon=True).start()
     return {'ok': True, 'message': MESSAGE}

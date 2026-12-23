@@ -34,6 +34,12 @@ Nếu VPS bật `ufw` (default deny) → mở cho subnet docker:
 ufw allow from 172.18.0.0/16 to any port 8088 proto tcp
 ```
 
+## IP người gọi
+Giới hạn số lần theo IP dùng `CF-Connecting-IP`, và chỉ tin header này khi kết nối đến từ cloudflared (`gioi_han.py`).
+Mặc định dịch vụ hỏi Docker địa chỉ container `sapiones-cloudflared`; container tên khác thì đặt `CLOUDFLARED_CONTAINER`,
+cloudflared chạy ngoài Docker thì đặt `TRUSTED_PROXIES` (IP hoặc dải) trong `.env`. Log có `TRUSTED_PROXY_NONE` nghĩa là
+chưa nhận ra cloudflared, mọi khách đang bị tính chung một IP: phải sửa ngay.
+
 ## Cloudflare
 - Tunnel **ingress** thêm route `register.sapiones.com → http://<BIND_HOST>:8088` (api chạy trên host)
   và route `*.sapiones.com → http://odoo:8069` (wildcard ingress — mọi gói đều dùng được).

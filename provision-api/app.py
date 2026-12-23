@@ -131,6 +131,8 @@ import ai  # noqa: E402  — AI qua máy chủ Sapiones + credit trả trước 
 app.include_router(ai.router)
 import tenant_mail  # noqa: E402  — thư tài khoản của workspace (tenant_mail.py)
 app.include_router(tenant_mail.router)
+import find_workspace  # noqa: E402  — quên địa chỉ công ty (find_workspace.py)
+app.include_router(find_workspace.router)
 app.add_middleware(
     CORSMiddleware, allow_origins=ALLOWED_ORIGINS,
     allow_methods=['GET', 'POST'], allow_headers=['*'])
@@ -521,3 +523,4 @@ def _send_tenant_mail(to: str, subject: str, text: str):
 tenant_mail.send_mail = _send_tenant_mail
 tenant_mail.mail_ready = lambda: _mail_ready()
 tenant_mail.base_domain = BASE_DOMAIN
+find_workspace.workspace_exists = _tenant_db_exists

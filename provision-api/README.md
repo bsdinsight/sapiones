@@ -9,6 +9,8 @@ chạy được: xác thực email → clone DB template → tạo DNS Cloudflar
 - `POST /v1/mail/send` `{tenant,token,kind,email,code|link_token}` → thư tài khoản của workspace: quên mật khẩu, mã đăng
   nhập app, thư mời (`tenant_mail.py`). Workspace tạo trước khi có token: `python3 tenant_mail.py enroll <ws>`.
   `/v1/reset/start|verify` cũ trả 410.
+- `POST /v1/workspace/find` `{email}` → gửi về email đó danh sách địa chỉ workspace đã đăng ký; luôn trả lời giống nhau
+  (`find_workspace.py`). Workspace không có email đăng ký: `python3 find_workspace.py contact <ws>`.
 - `GET /v1/mail/status` → `{ok}`: máy chủ thư có đăng nhập được không, kết quả dùng lại 30 giây.
 - `GET /v1/health`
 

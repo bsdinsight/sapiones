@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 import billing
+from gioi_han import GioiHan, ip_rule
 
 router = APIRouter()
 
@@ -39,21 +40,11 @@ CREATE INDEX IF NOT EXISTS connects_key ON connects(company_key);
 # app.py gán hàm gửi mã (dùng chung đường M365 → SMTP của đăng ký workspace)
 send_code = None
 _REQ = {}
-_RATE = {}
+_LIMIT = GioiHan()
 
 
 def _err(code, error, message, **extra):
     return JSONResponse(status_code=code, content=dict({'ok': False, 'error': error, 'message': message}, **extra))
-
-
-def _rate_ok(key, limit, window):
-    now = time.time()
-    arr = [t for t in _RATE.get(key, []) if now - t < window]
-    ok = len(arr) < limit
-    if ok:
-        arr.append(now)
-    _RATE[key] = arr
-    return ok
 
 
 def _domain(email):
@@ -147,8 +138,7 @@ def connect_start(body: StartIn, request: Request):
     if old:   # báo sớm, trước khi gửi mã
         return _err(409, 'company_exists', 'Mã số thuế này đã được kết nối bởi %s. Dùng email cùng tên miền công ty '
                     'hoặc liên hệ người đó / BSD.' % old, owner_hint=old)
-    ip = request.headers.get('cf-connecting-ip') or (request.client.host if request.client else '?')
-    if not _rate_ok('e:' + email, 3, 3600) or not _rate_ok('ip:' + ip, 20, 3600):
+    if not _LIMIT.ok(*ip_rule(request, 'ip', 20, 3600), ('e:' + email, 3, 3600)):
         return _err(429, 'rate_limited', 'Bạn thử quá nhiều lần, vui lòng đợi.')
     code = '%06d' % secrets.randbelow(1000000)
     rid = secrets.token_urlsafe(9)

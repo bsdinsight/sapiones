@@ -28,6 +28,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from gioi_han import GioiHan, ip_rule
+
 # ── Config (env) ──────────────────────────────────────────────────────────
 REPO_DIR = os.environ.get('SAPIONES_REPO', '/root/sapiones')
 SMTP_HOST = os.environ.get('SMTP_HOST', '')
@@ -158,23 +160,7 @@ async def demo_chooser(request: Request, call_next):
 
 
 _REQ = {}    # request_id -> {email,name,company,province,phone,code,exp,tries}
-_RATE = {}   # key -> [timestamps]
-
-
-def _client_ip(request: Request) -> str:
-    return (request.headers.get('cf-connecting-ip')
-            or (request.client.host if request.client else '?'))
-
-
-def _rate_ok(key: str, limit: int, window: int) -> bool:
-    now = time.time()
-    arr = [t for t in _RATE.get(key, []) if now - t < window]
-    if len(arr) >= limit:
-        _RATE[key] = arr
-        return False
-    arr.append(now)
-    _RATE[key] = arr
-    return True
+_LIMIT = GioiHan()   # đăng ký; các trang khác có bộ đếm riêng
 
 
 def _err(code_http: int, error: str, message: str):
@@ -365,7 +351,7 @@ def health():
 def subdomain_check(request: Request, name: str = '', from_company: int = 0):
     """Form gọi realtime khi user gõ tên công ty / sửa slug.
     from_company=1: input là TÊN CÔNG TY (bỏ token pháp lý); mặc định: slug user gõ."""
-    if not _rate_ok('chk:' + _client_ip(request), 60, 60):
+    if not _LIMIT.ok(*ip_rule(request, 'chk', 60, 60)):
         return _err(429, 'rate_limited', 'Bạn thử quá nhiều lần, vui lòng đợi.')
     slug = _slugify(name, strip_legal=bool(from_company))
     if not slug:
@@ -389,8 +375,7 @@ def register_start(body: StartIn, request: Request):
     company = (body.company or '').strip()
     if len(company) < 2:
         return _err(400, 'company_required', 'Vui lòng nhập tên công ty.')
-    ip = _client_ip(request)
-    if not _rate_ok('e:' + email, 3, 3600) or not _rate_ok('ip:' + ip, 20, 3600):
+    if not _LIMIT.ok(*ip_rule(request, 'ip', 20, 3600), ('e:' + email, 3, 3600)):
         return _err(429, 'rate_limited', 'Bạn thử quá nhiều lần, vui lòng đợi.')
     # Subdomain: ưu tiên slug user tự gõ (sanitize nhẹ), else suy từ tên công ty (bỏ token pháp lý).
     slug = (_slugify(body.subdomain, strip_legal=False) if (body.subdomain or '').strip()

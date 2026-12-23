@@ -6,8 +6,9 @@ chạy được: xác thực email → clone DB template → tạo DNS Cloudflar
 ## Endpoint (khớp form BSD Website)
 - `POST /v1/register/start` `{email,name,company,province,phone}` → gửi **mã 6 số** qua email → `{request_id}`
 - `POST /v1/register/verify` `{request_id,code,password}` → provision → `{tenant_id, url}`
-- `POST /v1/reset/send` `{tenant,token,email,code}` → gửi mã đặt lại mật khẩu; workspace gọi, xác thực bằng token
-  (`reset.py`). Khách tạo trước khi có tính tiền: `python3 reset.py enroll <ws>`. `/v1/reset/start|verify` cũ trả 410.
+- `POST /v1/mail/send` `{tenant,token,kind,email,code|link_token}` → thư tài khoản của workspace: quên mật khẩu, mã đăng
+  nhập app, thư mời (`tenant_mail.py`). Workspace tạo trước khi có token: `python3 tenant_mail.py enroll <ws>`.
+  `/v1/reset/start|verify` cũ trả 410.
 - `GET /v1/health`
 
 ## Cài trên VPS

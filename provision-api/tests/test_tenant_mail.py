@@ -1,4 +1,4 @@
-"""Chạy: cd provision-api && python3 -m unittest tests.test_reset  (cần fastapi, httpx). Không gửi thư thật."""
+"""Chạy: cd provision-api && python3 -m unittest tests.test_tenant_mail  (cần fastapi, httpx). Không gửi thư thật."""
 import contextlib
 import io
 import os
@@ -12,12 +12,12 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 import app  # noqa: E402
 import billing  # noqa: E402
-import reset  # noqa: E402
+import tenant_mail as tm  # noqa: E402
 
 
-class TestReset(unittest.TestCase):
+class TestTenantMail(unittest.TestCase):
     def setUp(self):
-        reset._RATE.clear()
+        tm._RATE.clear()
         self.mail = []
         app._deliver = self.mail.append
         self.c = TestClient(app.app)
@@ -25,7 +25,7 @@ class TestReset(unittest.TestCase):
         billing.register_tenant('may', 'tok-may', 'm@example.com', 'May')
 
     def send(self, **kw):
-        return self.c.post('/v1/reset/send', json={'tenant': 'congtya', 'token': 'tok-a', 'email': 'nv@example.com',
+        return self.c.post('/v1/mail/send', json={'kind': 'reset', 'tenant': 'congtya', 'token': 'tok-a', 'email': 'nv@example.com',
                                                    'code': '012345', **kw})
 
     def test_gui(self):
@@ -47,17 +47,37 @@ class TestReset(unittest.TestCase):
             self.assertEqual(self.send(**kw).status_code, code, kw)
         self.assertFalse(self.mail)
 
+    def test_link_va_ma_app(self):
+        tok = 'A' * 60 + '_-='
+        for kind, path in (('invite', '/web/signup?token='), ('relink', '/web/reset_password?token=')):
+            self.assertEqual(self.send(kind=kind, code='', link_token=tok).status_code, 200)
+            self.assertIn('https://congtya.%s%s%s' % (tm.base_domain, path, tok), self.mail[-1].get_content())
+            for xau in ('', 'http://xau.example.com/aaaaaaaaaaaaaaaa', tok + '\n', tok + ' x'):
+                self.assertEqual(self.send(kind=kind, code='', link_token=xau).status_code, 400, xau)
+        self.assertEqual(self.send(kind='app_otp').status_code, 200)
+        self.assertIn('012345', self.mail[-1].get_content())
+        self.assertNotIn('012345', self.mail[-1]['Subject'])
+        self.assertEqual(self.send(kind='tuychon').status_code, 400)
+
+    def test_han_muc_tach_theo_loai_va_ngay(self):
+        for i in range(60):
+            self.assertEqual(self.send(kind='invite', link_token='a' * 30, email='m%d@example.com' % i).status_code, 200)
+        self.assertEqual(self.send(kind='invite', link_token='a' * 30, email='z@example.com').status_code, 429)
+        self.assertEqual(self.send(kind='app_otp', email='z@example.com').status_code, 200)
+        tm._RATE['d:reset:congtya'] = [tm.time.time() - 7200] * 200
+        self.assertEqual(self.send(email='ngay@example.com').status_code, 429)
+
     def test_token_gui_thu_rieng(self):
         with billing.db() as con:
-            con.execute(reset.SCHEMA)
-            con.execute('INSERT OR REPLACE INTO reset_tokens VALUES (?,?,?)', ('congtyb', billing._h('tok-b'), 'x'))
+            con.execute(tm.SCHEMA)
+            con.execute('INSERT OR REPLACE INTO mail_tokens VALUES (?,?,?)', ('congtyb', billing._h('tok-b'), 'x'))
         self.assertEqual(self.send(tenant='congtyb', token='tok-b').status_code, 200)
         r = self.c.post('/v1/billing/sync', json={'tenant': 'congtyb', 'token': 'tok-b'})
         self.assertNotEqual(r.status_code, 200)      # token gửi thư không dùng được cho tính tiền
 
     def test_gioi_han(self):
         self.assertEqual([self.send().status_code for _i in range(6)], [200] * 5 + [429])
-        reset._RATE.clear()
+        tm._RATE.clear()
         codes = [self.send(email='n%d@example.com' % i).status_code for i in range(61)]
         self.assertEqual((codes[59], codes[60]), (200, 429))
 

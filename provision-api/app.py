@@ -125,8 +125,8 @@ import connect  # noqa: E402  — Kết nối Sapiones: một connect_token cho 
 app.include_router(connect.router)
 import ai  # noqa: E402  — AI qua máy chủ Sapiones + credit trả trước (ai.py)
 app.include_router(ai.router)
-import reset  # noqa: E402  — gửi mã đặt lại mật khẩu cho workspace (reset.py)
-app.include_router(reset.router)
+import tenant_mail  # noqa: E402  — thư tài khoản của workspace (tenant_mail.py)
+app.include_router(tenant_mail.router)
 app.add_middleware(
     CORSMiddleware, allow_origins=ALLOWED_ORIGINS,
     allow_methods=['GET', 'POST'], allow_headers=['*'])
@@ -486,19 +486,15 @@ def register_verify(body: VerifyIn):
     return {'ok': True, 'tenant_id': tid, 'url': url, 'dns_ok': dns_ok}
 
 
-# ── Quên mật khẩu: workspace tự sinh và kiểm mã (module sapiones_auth_reset), ở đây chỉ gửi thư (reset.py) ──
-def _send_reset_code(to: str, tenant: str, code: str):
+# ── Thư tài khoản của workspace (tenant_mail.py): quên mật khẩu, mã đăng nhập app, thư mời ──
+def _send_tenant_mail(to: str, subject: str, text: str):
     msg = EmailMessage()
-    msg['Subject'] = 'Sapiones — Mã đặt lại mật khẩu'      # không để mã ở tiêu đề (hiện trên màn hình khoá, log thư)
+    msg['Subject'] = subject
     msg['From'] = MAIL_FROM
     msg['To'] = to
-    msg.set_content(
-        "Xin chào,\n\n"
-        "Mã đặt lại mật khẩu của bạn tại https://%s.%s là: %s\n"
-        "Mã dùng một lần, hết hạn sau %d phút. Không chia sẻ mã này cho ai.\n\n"
-        "Nếu bạn không yêu cầu, hãy bỏ qua email này: mật khẩu của bạn không thay đổi.\n\n— Sapiones"
-        % (tenant, BASE_DOMAIN, code, reset.CODE_TTL_MIN))
+    msg.set_content(text)
     _deliver(msg)
 
 
-reset.send_code = _send_reset_code
+tenant_mail.send_mail = _send_tenant_mail
+tenant_mail.base_domain = BASE_DOMAIN

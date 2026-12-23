@@ -127,6 +127,8 @@ import ai  # noqa: E402  — AI qua máy chủ Sapiones + credit trả trước 
 app.include_router(ai.router)
 import tenant_mail  # noqa: E402  — thư tài khoản của workspace (tenant_mail.py)
 app.include_router(tenant_mail.router)
+import find_workspace  # noqa: E402  — quên địa chỉ công ty (find_workspace.py)
+app.include_router(find_workspace.router)
 app.add_middleware(
     CORSMiddleware, allow_origins=ALLOWED_ORIGINS,
     allow_methods=['GET', 'POST'], allow_headers=['*'])
@@ -242,13 +244,13 @@ def _deliver(msg):
     if MS_TENANT_ID and MS_CLIENT_ID and MS_CLIENT_SECRET and MS_SENDER:
         try:
             _send_graph(msg)
-            print("MAIL_SENT via=m365 to=%s" % msg['To'], flush=True)
+            print("MAIL_SENT via=m365", flush=True)
             return
         except Exception as e:
             detail = e.read().decode()[:300] if hasattr(e, 'read') else ''
             print("MAIL_M365_FAILED (dự phòng SMTP):", repr(e), detail, flush=True)
     _send_smtp(msg)
-    print("MAIL_SENT via=smtp to=%s" % msg['To'], flush=True)
+    print("MAIL_SENT via=smtp", flush=True)
 
 
 def _send_code(to: str, name: str, code: str):
@@ -498,3 +500,5 @@ def _send_tenant_mail(to: str, subject: str, text: str):
 
 tenant_mail.send_mail = _send_tenant_mail
 tenant_mail.base_domain = BASE_DOMAIN
+find_workspace.client_ip = _client_ip
+find_workspace.workspace_exists = _tenant_db_exists

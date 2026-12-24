@@ -28,6 +28,10 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from gioi_han import GioiHan, ip_rule
+from log_an_toan import buoc_loi, ma_loi
+from tenant_mail import chua_gui, truoc_khi_gui
+
 # ── Config (env) ──────────────────────────────────────────────────────────
 REPO_DIR = os.environ.get('SAPIONES_REPO', '/root/sapiones')
 SMTP_HOST = os.environ.get('SMTP_HOST', '')
@@ -125,6 +129,8 @@ import connect  # noqa: E402  — Kết nối Sapiones: một connect_token cho 
 app.include_router(connect.router)
 import ai  # noqa: E402  — AI qua máy chủ Sapiones + credit trả trước (ai.py)
 app.include_router(ai.router)
+import tenant_mail  # noqa: E402  — thư tài khoản của workspace (tenant_mail.py)
+app.include_router(tenant_mail.router)
 app.add_middleware(
     CORSMiddleware, allow_origins=ALLOWED_ORIGINS,
     allow_methods=['GET', 'POST'], allow_headers=['*'])
@@ -156,23 +162,7 @@ async def demo_chooser(request: Request, call_next):
 
 
 _REQ = {}    # request_id -> {email,name,company,province,phone,code,exp,tries}
-_RATE = {}   # key -> [timestamps]
-
-
-def _client_ip(request: Request) -> str:
-    return (request.headers.get('cf-connecting-ip')
-            or (request.client.host if request.client else '?'))
-
-
-def _rate_ok(key: str, limit: int, window: int) -> bool:
-    now = time.time()
-    arr = [t for t in _RATE.get(key, []) if now - t < window]
-    if len(arr) >= limit:
-        _RATE[key] = arr
-        return False
-    arr.append(now)
-    _RATE[key] = arr
-    return True
+_LIMIT = GioiHan()   # đăng ký; các trang khác có bộ đếm riêng
 
 
 def _err(code_http: int, error: str, message: str):
@@ -192,8 +182,8 @@ MAIL_REPLY_TO = os.environ.get('MAIL_REPLY_TO', '')
 _MS_TOKEN = {'value': None, 'exp': 0.0}
 
 
-def _ms_token() -> str:
-    if _MS_TOKEN['value'] and time.time() < _MS_TOKEN['exp'] - 60:
+def _ms_token(fresh=False, timeout=20) -> str:
+    if not fresh and _MS_TOKEN['value'] and time.time() < _MS_TOKEN['exp'] - 60:
         return _MS_TOKEN['value']
     data = urllib.parse.urlencode({
         'client_id': MS_CLIENT_ID, 'client_secret': MS_CLIENT_SECRET,
@@ -201,13 +191,15 @@ def _ms_token() -> str:
     }).encode()
     req = urllib.request.Request(
         'https://login.microsoftonline.com/%s/oauth2/v2.0/token' % MS_TENANT_ID, data=data, method='POST')
-    with urllib.request.urlopen(req, timeout=20) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         body = json.loads(resp.read().decode())
     _MS_TOKEN.update(value=body['access_token'], exp=time.time() + int(body.get('expires_in', 3600)))
     return _MS_TOKEN['value']
 
 
 def _send_graph(msg):
+    with truoc_khi_gui():
+        token = _ms_token()
     reply_to = msg['Reply-To'] or MAIL_REPLY_TO
     payload = {'message': {
         'subject': str(msg['Subject']),
@@ -219,7 +211,7 @@ def _send_graph(msg):
     req = urllib.request.Request(
         'https://graph.microsoft.com/v1.0/users/%s/sendMail' % urllib.parse.quote(MS_SENDER),
         data=json.dumps(payload).encode(), method='POST',
-        headers={'Authorization': 'Bearer %s' % _ms_token(), 'Content-Type': 'application/json'})
+        headers={'Authorization': 'Bearer %s' % token, 'Content-Type': 'application/json'})
     with urllib.request.urlopen(req, timeout=20) as resp:
         if resp.status != 202:
             raise RuntimeError('Graph sendMail HTTP %s' % resp.status)
@@ -228,25 +220,60 @@ def _send_graph(msg):
 def _send_smtp(msg):
     if MAIL_REPLY_TO and not msg['Reply-To']:
         msg['Reply-To'] = MAIL_REPLY_TO
-    ctx = ssl.create_default_context()
-    with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20) as s:
-        s.ehlo()
-        s.starttls(context=ctx)
-        s.login(SMTP_USER, SMTP_PASS)
+    with truoc_khi_gui():
+        s = _smtp_login()
+    with s:
         s.send_message(msg)
 
 
+def _smtp_login(timeout=20):
+    s = smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=timeout)
+    try:
+        s.ehlo()
+        s.starttls(context=ssl.create_default_context())
+        s.login(SMTP_USER, SMTP_PASS)
+    except BaseException:
+        s.close()
+        raise
+    return s
+
+
+def _mail_ready():
+    """Đăng nhập được vào một trong hai đường gửi thư không. Không gửi gì."""
+    if MS_TENANT_ID and MS_CLIENT_ID and MS_CLIENT_SECRET and MS_SENDER:
+        try:
+            _ms_token(fresh=True, timeout=5)
+            return True
+        except Exception as e:
+            print("MAIL_CHECK_FAILED via=m365", ma_loi(e), flush=True)
+    if not SMTP_HOST:
+        return False
+    try:
+        _smtp_login(timeout=5).close()
+        return True
+    except Exception as e:
+        print("MAIL_CHECK_FAILED via=smtp", ma_loi(e), flush=True)
+        return False
+
+
 def _deliver(msg):
+    """Lỗi ném ra có thuộc tính chua_gui (xem tenant_mail.chua_gui), tính trên cả hai đường gửi."""
+    m365 = 'may_chu'
     if MS_TENANT_ID and MS_CLIENT_ID and MS_CLIENT_SECRET and MS_SENDER:
         try:
             _send_graph(msg)
-            print("MAIL_SENT via=m365 to=%s" % msg['To'], flush=True)
+            print("MAIL_SENT via=m365", flush=True)
             return
         except Exception as e:
-            detail = e.read().decode()[:300] if hasattr(e, 'read') else ''
-            print("MAIL_M365_FAILED (dự phòng SMTP):", repr(e), detail, flush=True)
-    _send_smtp(msg)
-    print("MAIL_SENT via=smtp to=%s" % msg['To'], flush=True)
+            m365 = chua_gui(e)
+            print("MAIL_M365_FAILED (dự phòng SMTP):", ma_loi(e), flush=True)
+    try:
+        _send_smtp(msg)
+    except Exception as e:
+        smtp = chua_gui(e)
+        e.chua_gui = smtp and m365 and ('may_chu' if smtp == m365 == 'may_chu' else 'thu')
+        raise
+    print("MAIL_SENT via=smtp", flush=True)
 
 
 def _send_code(to: str, name: str, code: str):
@@ -363,7 +390,7 @@ def health():
 def subdomain_check(request: Request, name: str = '', from_company: int = 0):
     """Form gọi realtime khi user gõ tên công ty / sửa slug.
     from_company=1: input là TÊN CÔNG TY (bỏ token pháp lý); mặc định: slug user gõ."""
-    if not _rate_ok('chk:' + _client_ip(request), 60, 60):
+    if not _LIMIT.ok(*ip_rule(request, 'chk', 60, 60)):
         return _err(429, 'rate_limited', 'Bạn thử quá nhiều lần, vui lòng đợi.')
     slug = _slugify(name, strip_legal=bool(from_company))
     if not slug:
@@ -387,8 +414,7 @@ def register_start(body: StartIn, request: Request):
     company = (body.company or '').strip()
     if len(company) < 2:
         return _err(400, 'company_required', 'Vui lòng nhập tên công ty.')
-    ip = _client_ip(request)
-    if not _rate_ok('e:' + email, 3, 3600) or not _rate_ok('ip:' + ip, 20, 3600):
+    if not _LIMIT.ok(*ip_rule(request, 'ip', 20, 3600), ('e:' + email, 3, 3600)):
         return _err(429, 'rate_limited', 'Bạn thử quá nhiều lần, vui lòng đợi.')
     # Subdomain: ưu tiên slug user tự gõ (sanitize nhẹ), else suy từ tên công ty (bỏ token pháp lý).
     slug = (_slugify(body.subdomain, strip_legal=False) if (body.subdomain or '').strip()
@@ -411,7 +437,7 @@ def register_start(body: StartIn, request: Request):
     try:
         _send_code(email, body.name, code)
     except Exception as e:
-        print("MAIL_FAILED:", repr(e), flush=True)
+        print("MAIL_FAILED:", ma_loi(e), flush=True)
         _REQ.pop(rid, None)
         return _err(502, 'mail_failed', 'Không gửi được email xác nhận. Thử lại sau.')
     return {'ok': True, 'request_id': rid, 'expires_in': CODE_TTL}
@@ -444,6 +470,7 @@ def register_verify(body: VerifyIn):
         return _err(400, 'subdomain_required', 'Thiếu tên workspace, vui lòng đăng ký lại.')
     cands = [c for c in [base_slug] + ['%s-%d' % (base_slug, n) for n in range(2, 7)]
              if _TENANT_ID_RE.match(c)]
+    known = [r['email'], r['company'], r['name'], r.get('phone', ''), body.password]   # không được ra log
     tid = None
     for cand in cands:
         try:
@@ -458,13 +485,10 @@ def register_verify(body: VerifyIn):
             if e.returncode == 2:   # slug trùng → thử hậu tố kế
                 print("PROVISION_RETRY: id %s đã tồn tại" % cand, flush=True)
                 continue
-            print("PROVISION_FAILED rc=%s\nSTDOUT:\n%s\nSTDERR:\n%s" % (
-                e.returncode,
-                (e.stdout or b'').decode('utf-8', 'replace')[-3000:],
-                (e.stderr or b'').decode('utf-8', 'replace')[-3000:]), flush=True)
+            print("PROVISION_FAILED ws=%s %s" % (cand, buoc_loi(e, known)), flush=True)
             return _err(500, 'provision_failed', 'Lỗi tạo tài khoản, vui lòng liên hệ hỗ trợ.')
         except Exception as e:
-            print("PROVISION_ERROR:", repr(e), flush=True)
+            print("PROVISION_ERROR ws=%s %s" % (cand, buoc_loi(e, known)), flush=True)
             return _err(500, 'provision_failed', 'Lỗi tạo tài khoản, vui lòng liên hệ hỗ trợ.')
     if not tid:
         return _err(409, 'subdomain_taken',
@@ -473,101 +497,27 @@ def register_verify(body: VerifyIn):
     try:
         billing.register_tenant(tid, billing_token, r['email'], r['company'], r.get('mst', ''))
     except Exception as e:
-        print("BILLING_REGISTER_FAILED:", tid, repr(e), flush=True)  # không chặn; billing_admin.py enroll sau
+        print("BILLING_REGISTER_FAILED:", tid, ma_loi(e), flush=True)  # không chặn; billing_admin.py enroll sau
     dns_ok = _create_tenant_dns(tid)
     url = 'https://%s.%s' % (tid, BASE_DOMAIN)
     try:
         _send_welcome(r['email'], r['name'], r['company'], url)
     except Exception as e:
-        print("WELCOME_MAIL_FAILED:", repr(e), flush=True)  # tenant đã tạo — không chặn
+        print("WELCOME_MAIL_FAILED:", ma_loi(e), flush=True)  # tenant đã tạo — không chặn
     _REQ.pop(body.request_id, None)
     return {'ok': True, 'tenant_id': tid, 'url': url, 'dns_ok': dns_ok}
 
 
-# ── Quên mật khẩu (đặt lại qua OTP email — vì mail server tenant đã neutralize) ──
-_RESET = {}   # request_id -> {tenant_id, email, code, exp, tries}
-
-
-def _send_reset_code(to: str, code: str):
+# ── Thư tài khoản của workspace (tenant_mail.py): quên mật khẩu, mã đăng nhập app, thư mời ──
+def _send_tenant_mail(to: str, subject: str, text: str):
     msg = EmailMessage()
-    msg['Subject'] = 'Sapiones — Mã đặt lại mật khẩu: %s' % code
+    msg['Subject'] = subject
     msg['From'] = MAIL_FROM
     msg['To'] = to
-    msg.set_content(
-        "Mã đặt lại mật khẩu Sapiones của bạn là: %s\n"
-        "Mã hết hạn sau %d phút.\n\n"
-        "Nếu bạn không yêu cầu, hãy bỏ qua email này.\n\n— Sapiones"
-        % (code, CODE_TTL // 60))
+    msg.set_content(text)
     _deliver(msg)
 
 
-class ResetStartIn(BaseModel):
-    tenant_id: str      # mã workspace (subdomain), vd "265525"
-    email: str
-
-
-class ResetVerifyIn(BaseModel):
-    request_id: str
-    code: str
-    password: str = ''
-
-
-@app.post('/v1/reset/start')
-def reset_start(body: ResetStartIn, request: Request):
-    email = (body.email or '').strip().lower()
-    tid = (body.tenant_id or '').strip().lower()
-    if not EMAIL_RE.match(email):
-        return _err(400, 'email_invalid', 'Email không hợp lệ.')
-    if not _TENANT_ID_RE.match(tid):
-        return _err(400, 'tenant_invalid', 'Mã workspace không hợp lệ.')
-    ip = _client_ip(request)
-    if not _rate_ok('re:' + email, 3, 3600) or not _rate_ok('rip:' + ip, 20, 3600):
-        return _err(429, 'rate_limited', 'Bạn thử quá nhiều lần, vui lòng đợi.')
-    code = '%06d' % secrets.randbelow(1000000)
-    rid = secrets.token_urlsafe(9)
-    _RESET[rid] = {'tenant_id': tid, 'email': email, 'code': code,
-                   'exp': time.time() + CODE_TTL, 'tries': 0}
-    try:
-        _send_reset_code(email, code)
-    except Exception as e:
-        print("RESET_MAIL_FAILED:", repr(e), flush=True)
-        _RESET.pop(rid, None)
-        return _err(502, 'mail_failed', 'Không gửi được email. Thử lại sau.')
-    return {'ok': True, 'request_id': rid, 'expires_in': CODE_TTL}
-
-
-@app.post('/v1/reset/verify')
-def reset_verify(body: ResetVerifyIn):
-    r = _RESET.get(body.request_id)
-    if not r:
-        return _err(400, 'request_invalid', 'Yêu cầu không tồn tại, vui lòng thử lại.')
-    if time.time() > r['exp']:
-        _RESET.pop(body.request_id, None)
-        return _err(400, 'otp_expired', 'Mã đã hết hạn, vui lòng thử lại.')
-    r['tries'] += 1
-    if r['tries'] > 5:
-        _RESET.pop(body.request_id, None)
-        return _err(429, 'too_many', 'Sai mã nhiều lần, vui lòng thử lại.')
-    if (body.code or '').strip() != r['code']:
-        return _err(400, 'otp_wrong', 'Mã không đúng.')
-    if len(body.password or '') < 6:
-        return _err(400, 'weak_password', 'Mật khẩu tối thiểu 6 ký tự.')
-    # Đặt lại CHỈ khi email đúng là tài khoản trong workspace đó (reset.sh exit 4 nếu không).
-    env = dict(os.environ)
-    env['TENANT_PASSWORD'] = body.password
-    try:
-        subprocess.run(['bash', 'demo-data/packs/reset.sh', r['tenant_id'], r['email']],
-                       cwd=REPO_DIR, env=env, check=True,
-                       capture_output=True, timeout=PROVISION_TIMEOUT)
-    except subprocess.CalledProcessError as e:
-        rc = e.returncode
-        msg = ('Không tìm thấy workspace.' if rc == 3
-               else 'Email không khớp tài khoản của workspace này.' if rc == 4
-               else 'Đặt lại mật khẩu thất bại, vui lòng liên hệ hỗ trợ.')
-        print("RESET_FAILED rc=%s\n%s" % (rc, (e.stderr or b'')[-1500:].decode('utf-8', 'replace')), flush=True)
-        return _err(400 if rc in (3, 4) else 500, 'reset_failed', msg)
-    except Exception as e:
-        print("RESET_ERROR:", repr(e), flush=True)
-        return _err(500, 'reset_failed', 'Đặt lại mật khẩu thất bại, vui lòng liên hệ hỗ trợ.')
-    _RESET.pop(body.request_id, None)
-    return {'ok': True}
+tenant_mail.send_mail = _send_tenant_mail
+tenant_mail.mail_ready = lambda: _mail_ready()
+tenant_mail.base_domain = BASE_DOMAIN

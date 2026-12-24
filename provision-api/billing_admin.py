@@ -6,8 +6,8 @@
   python3 billing_admin.py term <ws> <quản trị> <app> [3|6|12] [slip=<số>]   # lập bản kê kỳ mới: 3 tháng trả 3, 6 tháng giảm 5% / 12 tháng trả 10; trống = kỳ khách chọn
       <quản trị> <app> = số MUA, tính từ người thứ 1 (miễn phí chỉ khi ≤1 quản trị và tổng ≤10 người, khi đó không cần mua).
       Vd workspace dùng 3 quản trị + 25 app → term <ws> 3 25.
-      slip = số người CHỈ nhận phiếu lương, không dùng app/web (giá theo bậc). Vd term <ws> 1 300 6 slip=700.
-  python3 billing_admin.py slip-price <ws> <đ>|-        # Enterprise: giá riêng mỗi người chỉ nhận phiếu lương; '-' = theo bậc
+      slip = số người CHỈ nhận phiếu lương, không dùng app/web (giá theo số người). Vd term <ws> 1 300 6 slip=700.
+  python3 billing_admin.py slip-price <ws> <đ>|-        # Enterprise: giá riêng mỗi người chỉ nhận phiếu lương; '-' = theo số người
   python3 billing_admin.py extra <ws>                   # lập bản kê dùng vượt + AI chưa tính (nếu có)
   python3 billing_admin.py paid <mã bản kê>             # xác nhận đã nhận chuyển khoản
   python3 billing_admin.py void <mã bản kê>             # huỷ bản kê lập nhầm
@@ -162,7 +162,7 @@ def main():
             v = None if args[1] == '-' else int(args[1])
             n = con.execute('UPDATE tenants SET slip_price=? WHERE tenant=?', (v, args[0])).rowcount
             print('Giá người chỉ nhận phiếu lương %s: %s (bản kê đã lập không đổi).' % (
-                args[0], 'theo bậc' if v is None else billing.vnd(v)) if n else 'Không có workspace %s.' % args[0])
+                args[0], 'theo số người' if v is None else billing.vnd(v)) if n else 'Không có workspace %s.' % args[0])
         elif c == 'api' and len(args) == 3:
             v = [None if a == '-' else int(a) for a in args[1:]]
             n = con.execute('UPDATE tenants SET api_rate_per_key=?, api_rate_per_workspace=? WHERE tenant=?',

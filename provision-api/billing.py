@@ -5,8 +5,8 @@ cách tính đợt 2 chốt 15/12/2026, trang 1606 "Tính giá").
 Đợt 2 (15/12/2026):
 - Nhân viên tính phí = có phiếu lương HOẶC dùng app/web/cổng trong tháng, mỗi người một lần
   (workspace gửi tổng + phần tách: có lương / chỉ dùng).
-- Người CHỈ nhận phiếu lương, không dùng app/web trong tháng (anh Đại chốt 22/12/2026): giá riêng, lũy tiến
-  từng phần theo bậc (SLIP_TIERS); trên 3.000 người là Enterprise, BSD đặt giá riêng.
+- Người CHỈ nhận phiếu lương, không dùng app/web trong tháng (anh Đại chốt 24/12/2026): giá riêng, tổng số
+  người nằm ở mức nào thì tất cả tính đơn giá mức đó (SLIP_TIERS); trên 3.000 người là Enterprise, BSD đặt giá riêng.
 - Dự án là gói mua thêm: cờ project_enabled; tính thêm theo người dùng Dự án trong tháng.
 - Chi phí công tác cũng là gói mua thêm (anh chốt 16/12/2026): cờ spend_enabled, tính theo người dùng trong tháng.
 - AI: 10 ứng viên miễn phí MỘT LẦN cho mỗi CÔNG TY (company_key = MST, chưa có thì email quản trị),
@@ -44,14 +44,14 @@ PUBLIC_BASE = os.environ.get('BILLING_PUBLIC_BASE', 'https://register.sapiones.c
 # Giá khởi tạo bảng prices (lần đầu chạy). Sau đó đổi giá bằng billing_admin.py price set.
 DEFAULT_PRICES = {'admin': 1399000, 'mobile': 79000, 'ai': 53000,    # bảng giá v7, anh Đại duyệt 20/12/2026
                   'project': 79000, 'spend': 59000,
-                  # người chỉ nhận phiếu lương, không dùng app/web: lũy tiến từng phần (anh Đại chốt 22/12/2026)
+                  # người chỉ nhận phiếu lương, không dùng app/web: một đơn giá theo tổng số người (anh Đại chốt 24/12/2026)
                   'slip_1': 39000, 'slip_2': 32000, 'slip_3': 26000, 'slip_4': 19000,
                   'credit_pack_1': 500000, 'credit_pack_2': 1000000}   # gói credit AI (anh chốt 15/12)
 FREE_ADMIN = int(os.environ.get('FREE_ADMIN', '1'))
 FREE_TOTAL = int(os.environ.get('FREE_TOTAL', '10'))   # v7: tổng người miễn phí, kể cả quản trị
 FREE_AI = int(os.environ.get('FREE_AI', '10'))
-# Bậc giá "chỉ phiếu lương": (đến người thứ, khoá giá). Trên SLIP_ENTERPRISE người là Enterprise (liên hệ):
-# BSD đặt giá riêng bằng `billing_admin.py slip-price`; chưa đặt thì phần vượt tạm tính giá bậc 4.
+# Mức giá "chỉ phiếu lương": (tới bao nhiêu người, khoá giá). Trên SLIP_ENTERPRISE người là Enterprise (liên hệ):
+# BSD đặt giá riêng bằng `billing_admin.py slip-price`; chưa đặt thì tạm tính giá mức 4.
 SLIP_TIERS = ((200, 'slip_1'), (500, 'slip_2'), (1000, 'slip_3'), (None, 'slip_4'))
 SLIP_ENTERPRISE = 3000
 EXTRA_THRESHOLD = int(os.environ.get('BILLING_EXTRA_THRESHOLD', '2000000'))
@@ -96,7 +96,7 @@ _COLUMNS = {
                 ('project_now', 'INTEGER DEFAULT 0'), ('spend_enabled', 'INTEGER DEFAULT 0'),
                 ('spend_now', 'INTEGER DEFAULT 0'), ('term_months', 'INTEGER DEFAULT 6'),
                 ('api_rate_per_key', 'INTEGER'), ('api_rate_per_workspace', 'INTEGER'),
-                ('slip_price', 'INTEGER')],          # giá riêng Enterprise (đ/người chỉ phiếu lương); NULL = theo bậc
+                ('slip_price', 'INTEGER')],          # giá riêng Enterprise (đ/người chỉ phiếu lương); NULL = theo số người
     'periods': [('slip', 'INTEGER DEFAULT 0')],      # số người chỉ nhận phiếu lương đã mua
     'usage': [('payslip_peak', 'INTEGER DEFAULT 0'), ('use_only_peak', 'INTEGER DEFAULT 0'),
               ('project_peak', 'INTEGER DEFAULT 0'), ('project_billed', 'INTEGER DEFAULT 0'),
@@ -236,25 +236,18 @@ def period_on(con, tenant, day):
                        (tenant, day.isoformat(), day.isoformat())).fetchone()
 
 
-def slip_parts(con, tenant, n, start=0, on=None):
-    """Tách người chỉ nhận phiếu lương thứ start+1..n theo bậc: [(số người, đơn giá)]. Lũy tiến từng phần:
-    chỉ người nằm trong bậc mới tính giá bậc đó. Workspace có giá riêng (Enterprise) thì một giá cho tất cả."""
+def slip_rate(con, tenant, n, on=None):
+    """Đơn giá một người chỉ nhận phiếu lương khi có n người: n nằm ở mức nào thì TẤT CẢ tính giá mức đó
+    (anh Đại chốt 24/12/2026). Workspace có giá riêng (Enterprise) thì dùng giá đó."""
     t = con.execute('SELECT slip_price FROM tenants WHERE tenant=?', (tenant,)).fetchone()
     if t and t['slip_price'] is not None:
-        return [(n - start, t['slip_price'])] if n > start else []
-    parts, low = [], 0
-    for top, key in SLIP_TIERS:
-        q = (n if top is None else min(n, top)) - max(low, start)
-        if q > 0:
-            parts.append((q, price(con, key, on)))
-        if top is None or n <= top:
-            break
-        low = top
-    return parts
+        return t['slip_price']
+    key = next(k for top, k in SLIP_TIERS if top is None or n <= top)
+    return price(con, key, on)
 
 
 def slip_cost(con, tenant, n, on=None):
-    return sum(q * p for q, p in slip_parts(con, tenant, n, on=on))
+    return n * slip_rate(con, tenant, n, on) if n > 0 else 0
 
 
 def slip_target(app, slip, paid_mobile, paid_slip):
@@ -316,21 +309,23 @@ def unbilled_lines(con, tenant):
                 lines.append({'text': 'Trừ dùng vượt tháng %s đã tính (nay thuộc kỳ đã mua): %d %s' % (mm, -over, who),
                               'amount': over * pr})
             amount += over * pr
-        # Người chỉ nhận phiếu lương: nối tiếp bậc giá sau số đã mua và số đã tính của tháng.
+        # Người chỉ nhận phiếu lương: phần vượt tính theo đơn giá của TỔNG số người (đã mua + vượt);
+        # phần trừ lại tính theo đơn giá đã mua. Phần đã trả của kỳ mua không tính lại.
         amt_l = 0
         if over_l:
-            if over_l > 0 and u['slip_billed'] >= 0:
-                for q, pr in slip_parts(con, tenant, ps + target_l, ps + u['slip_billed']):
-                    lines.append({'text': 'Dùng vượt tháng %s: %d người chỉ nhận phiếu lương × %s' % (mm, q, vnd(pr)),
-                                  'amount': q * pr})
-                    amt_l += q * pr
+            pr = slip_rate(con, tenant, ps + max(0, target_l))
+            amt_l = target_l * pr - u['slip_amount']
+            if over_l > 0 and amt_l == over_l * pr:
+                text = 'Dùng vượt tháng %s: %d người chỉ nhận phiếu lương × %s' % (mm, over_l, vnd(pr))
+            elif target_l > 0:
+                # Số người sang mức giá khác, hoặc giảm: tính lại phần vượt của tháng rồi trừ số đã thu.
+                text = 'Điều chỉnh tháng %s: %d người chỉ nhận phiếu lương × %s, trừ %s đã tính' % (
+                    mm, target_l, vnd(pr), vnd(u['slip_amount']))
             else:
-                # Giảm (người chuyển sang dùng app/web, hoặc kỳ mua phủ lại tháng này): tính lại cả phần
-                # phiếu lương của tháng rồi trừ đúng số đã thu.
-                amt_l = slip_cost(con, tenant, ps + target_l) - slip_cost(con, tenant, ps) - u['slip_amount']
-                lines.append({'text': 'Điều chỉnh tháng %s: %s%d người chỉ nhận phiếu lương (đã mua hoặc đã tính, '
-                                      'nay tính theo số thực tế)' % (mm, '+' if over_l > 0 else '−', abs(over_l)),
-                              'amount': amt_l})
+                text = 'Điều chỉnh tháng %s: −%d người chỉ nhận phiếu lương (đã mua hoặc đã tính, nay tính ' \
+                       'theo số thực tế)' % (mm, abs(over_l)) if over_l < 0 else \
+                       'Điều chỉnh tháng %s: +%d người chỉ nhận phiếu lương (dùng lại suất đã trừ)' % (mm, over_l)
+            lines.append({'text': text, 'amount': amt_l})
             amount += amt_l
         # Gói mua thêm (Dự án, Chi phí công tác): tính ngoài phí nhân viên theo người dùng trong tháng.
         # Không có giá thì để nguyên, không đánh dấu đã tính.
@@ -408,7 +403,7 @@ def term_months(con, tenant):
 
 def create_term(con, tenant, admin, mobile, start=None, months=None, slip=0):
     """Lập bản kê kỳ mới theo kỳ khách chọn: 3 tháng trả 3, 6 tháng trả 6 giảm 5%, hoặc 12 tháng trả 10.
-    `mobile`: nhân viên dùng app/web; `slip`: người chỉ nhận phiếu lương (giá theo bậc).
+    `mobile`: nhân viên dùng app/web; `slip`: người chỉ nhận phiếu lương (giá theo số người).
     Kỳ bắt đầu ngày 1 của tháng; cộng thêm dùng vượt + AI chưa tính."""
     if start is None:
         last = con.execute('SELECT end FROM periods WHERE tenant=? ORDER BY end DESC LIMIT 1', (tenant,)).fetchone()
@@ -429,9 +424,10 @@ def create_term(con, tenant, admin, mobile, start=None, months=None, slip=0):
     if mobile:
         lines.append({'text': 'Nhân viên dùng app/web (gồm cả phiếu lương): %d × %s × %d tháng (%s)' % (
             mobile, vnd(p_mobile), billed, span), 'amount': mobile * p_mobile * billed})
-    for q, pr in slip_parts(con, tenant, slip, on=on):
-        lines.append({'text': 'Người chỉ nhận phiếu lương: %d × %s × %d tháng (%s)' % (q, vnd(pr), billed, span),
-                      'amount': q * pr * billed})
+    if slip:
+        p_slip = slip_rate(con, tenant, slip, on)
+        lines.append({'text': 'Người chỉ nhận phiếu lương: %d × %s × %d tháng (%s)' % (
+            slip, vnd(p_slip), billed, span), 'amount': slip * p_slip * billed})
     pct = TERM_DISCOUNT.get(months, 0)
     if pct:
         seats = sum(l['amount'] for l in lines)

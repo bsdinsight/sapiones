@@ -62,7 +62,7 @@ if not pt_cal:
         (0, 0, {'name': 'T%d' % (d + 2), 'dayofweek': str(d), 'hour_from': 17.0, 'hour_to': 21.0,
                 'day_period': 'afternoon'}) for d in range(6)]})
 std_cal = Cal.search([], limit=1, order='id')
-std_cal.name = 'Toàn thời gian 48 giờ/tuần' if std_cal.name.startswith('Standard') else std_cal.name
+std_cal.name = 'Toàn thời gian 40 giờ/tuần' if std_cal.name.startswith('Standard') else std_cal.name
 
 # ── Nơi làm việc & cơ cấu ────────────────────────────────
 def wl(name, kind='office'):

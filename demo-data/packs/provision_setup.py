@@ -88,5 +88,9 @@ if ms:
     ms.write({'active': False})
     print("  ✓ Tắt %d mail server (neutralize)" % len(ms))
 
+# 5) Tài khoản chỉ tạo theo lời mời
+env['ir.config_parameter'].sudo().set_param('auth_signup.invitation_scope', 'b2b')
+print("  ✓ Tắt tự đăng ký tài khoản (chỉ theo lời mời)")
+
 env.cr.commit()
 print("\n✅ TENANT READY —", COMPANY, "| đăng nhập email:", EMAIL)
